@@ -1,0 +1,676 @@
+"""FastAPI entrypoint for the AI Personal Commerce Platform.
+
+Exposes the core M01-M60 APIs under the versioned ``API_V1_PREFIX`` (default
+``/api/v1``); the resource paths below are shown without that prefix:
+
+* ``/health``               - liveness / health check
+* ``/docs``, ``/openapi.json`` - interactive OpenAPI documentation (auto)
+* ``/auth/*``               - M03 identity: register, login, logout, me
+* ``/products*``            - M05 product catalog (CRUD + filters)
+* ``/cart*``                - M11 cart / basket
+* ``/orders*``              - M12 order placement + "My Orders"
+* ``/weighings*``           - M10 weighing / variable quantity
+* ``/bills*``               - M13 billing / invoice (GST engine)
+
+Run from the ``commerce_platform`` directory::
+
+    uvicorn main:app --reload
+
+Persistent state lives in Supabase PostgreSQL via ``core.database`` (SQLAlchemy)
+and ``core.repositories``. The schema is created and demo data is seeded on
+first startup.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import sys
+import time
+import uuid
+from contextlib import asynccontextmanager
+from decimal import Decimal
+from typing import Any, Dict, List, Optional
+
+# Make ``modules`` / ``core`` importable as top-level packages regardless of
+# the current working directory (the domain layer imports ``modules.*``).
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from pydantic import BaseModel, Field  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
+
+from core import repositories as repos  # noqa: E402
+from core.database import get_db, get_session_factory, init_db  # noqa: E402
+from core.jwt import JWTError, create_access_token, decode_access_token  # noqa: E402
+from core.settings import get_settings  # noqa: E402
+from api.v1 import (  # noqa: E402
+    analytics_router,
+    franchise_finance_router,
+    governance_router,
+    territories_router,
+)
+from modules.m02_business.business_line import BusinessLine  # noqa: E402
+from modules.m03_identity.user import User  # noqa: E402
+from modules.m03_identity.user_session import UserSession  # noqa: E402
+from modules.m04_customer.customer import Customer  # noqa: E402
+from modules.m05_catalog.product import Product  # noqa: E402
+from modules.m10_weighing.weighing import Weighing, new_weighing  # noqa: E402
+from modules.m10_weighing.weight_record import WeightRecord, WeightRecordLog  # noqa: E402
+from modules.m11_cart.cart import Cart  # noqa: E402
+from modules.m11_cart.cart_item import CartItem  # noqa: E402
+from modules.m12_order.order import Order  # noqa: E402
+from modules.m12_order.order_item import OrderItem  # noqa: E402
+from modules.m12_order.order_status import can_transition  # noqa: E402
+from modules.m13_billing.bill import Bill  # noqa: E402
+from modules.m13_billing.billing_engine import BillingEngine, BillingSummary  # noqa: E402
+from modules.m13_billing.invoice_item import InvoiceItem  # noqa: E402
+
+logger = logging.getLogger("commerce_platform.main")
+
+APP_VERSION = "0.1.0"
+SESSION_TTL_SECONDS = 3600
+SETTINGS = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Bootstrap schema and seed demo data on startup (best-effort)."""
+    try:
+        init_db()
+        _seed(get_session_factory()())
+        logger.info("database schema initialized and demo data seeded")
+    except Exception as exc:  # noqa: BLE001 - don't crash boot on bad creds
+        logger.warning("database initialization skipped: %s", exc)
+    yield
+
+
+app = FastAPI(
+    title=SETTINGS.app_name,
+    description="Core APIs for M01-M60: Auth/Login, Product Catalog, Order "
+    "Placement, Weighing/Bill, and My Orders. All versioned endpoints are "
+    f"mounted under {SETTINGS.api_v1_prefix}.",
+    version=APP_VERSION,
+    lifespan=lifespan,
+)
+
+# CORS: allow the web admin dashboard and Android/iOS mobile apps to call the
+# API without CORS errors. Origins are configurable via ``CORS_ORIGINS`` in
+# ``.env`` (defaults to ``*`` for development; restrict in production).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=SETTINGS.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Versioned router for the core M01-M13 HTTP endpoints.
+router = APIRouter(prefix=SETTINGS.api_v1_prefix)
+
+# Phase 3 (M61-M64) enterprise routers, mounted under the same version prefix.
+app.include_router(franchise_finance_router, prefix=SETTINGS.api_v1_prefix)
+app.include_router(territories_router, prefix=SETTINGS.api_v1_prefix)
+app.include_router(analytics_router, prefix=SETTINGS.api_v1_prefix)
+app.include_router(governance_router, prefix=SETTINGS.api_v1_prefix)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _hash_password(password: str) -> str:
+    return hashlib.sha256(password.encode("utf-8")).hexdigest()
+
+
+def _require_session(db: Session, session_id: str) -> UserSession:
+    session = repos.SessionRepository(db).get(session_id)
+    if session is None or session.is_expired():
+        raise HTTPException(status_code=401, detail="AUTH-0001: missing or expired session")
+    return session
+
+
+def _require_bearer(db: Session, authorization: Optional[str]) -> User:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="AUTH-0006: missing bearer token")
+    token = authorization[7:].strip()
+    try:
+        payload = decode_access_token(
+            token,
+            secret=SETTINGS.jwt_secret_key,
+            algorithm=SETTINGS.jwt_algorithm,
+        )
+    except JWTError as exc:
+        raise HTTPException(status_code=401, detail=f"AUTH-0007: invalid token ({exc.code})")
+    user = repos.UserRepository(db).get(payload.get("sub"))
+    if user is None:
+        raise HTTPException(status_code=404, detail="AUTH-0005: user not found")
+    return user
+
+
+def _parse_business_line(value: Optional[str]) -> Optional[str]:
+    return BusinessLine.parse(value).value if value else None
+
+
+def _cart_dict(cart: Cart) -> Dict[str, Any]:
+    data = cart.to_dict()
+    data["items"] = [item.to_dict() for item in cart.items]
+    return data
+
+
+def _order_dict(order: Order) -> Dict[str, Any]:
+    data = order.to_dict()
+    data["items"] = [item.to_dict() for item in order.items]
+    return data
+
+
+def _weighing_dict(weighing: Weighing) -> Dict[str, Any]:
+    data = weighing.to_dict()
+    data.update(
+        {
+            "scale_id": weighing.scale_id,
+            "operator": weighing.operator,
+            "weighed_at": weighing.weighed_at,
+        }
+    )
+    return data
+
+
+def _weight_record_dict(record: WeightRecord) -> Dict[str, Any]:
+    return {
+        "record_id": record.record_id,
+        "item_ref": record.item_ref,
+        "weight": str(record.weight),
+        "unit": record.unit,
+        "scale_id": record.scale_id,
+        "recorded_at": record.recorded_at,
+    }
+
+
+def _bill_dict(bill: Bill, summary: Optional[BillingSummary] = None) -> Dict[str, Any]:
+    data = bill.to_dict()
+    data["items"] = [item.to_dict() for item in bill.items]
+    if summary is not None:
+        data["taxable"] = str(summary.taxable)
+        data["tax_breakdown"] = {
+            "cgst": str(summary.tax_breakdown.cgst),
+            "sgst": str(summary.tax_breakdown.sgst),
+            "igst": str(summary.tax_breakdown.igst),
+            "total_tax": str(summary.tax_breakdown.total_tax),
+        }
+    return data
+
+
+# ---------------------------------------------------------------------------
+# Request models
+# ---------------------------------------------------------------------------
+class RegisterRequest(BaseModel):
+    username: str = Field(min_length=1)
+    password: str = Field(min_length=1)
+    name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class ProductCreateRequest(BaseModel):
+    product_id: str
+    name: str
+    category_id: Optional[str] = None
+    subcategory_id: Optional[str] = None
+    unit: str = "piece"
+    sku: str = ""
+    business_line: Optional[str] = None
+    description: str = ""
+    is_active: bool = True
+
+
+class ProductUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    category_id: Optional[str] = None
+    subcategory_id: Optional[str] = None
+    unit: Optional[str] = None
+    sku: Optional[str] = None
+    business_line: Optional[str] = None
+    description: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class CartCreateRequest(BaseModel):
+    customer_id: Optional[str] = None
+
+
+class CartItemRequest(BaseModel):
+    product_id: str
+    quantity: Decimal
+    rate: Decimal
+    unit: str = "piece"
+
+
+class OrderPlaceRequest(BaseModel):
+    customer_id: str
+    cart_id: Optional[str] = None
+    items: Optional[List[CartItemRequest]] = None
+    business_line: Optional[str] = None
+
+
+class OrderStatusRequest(BaseModel):
+    status: str
+
+
+class WeighingRequest(BaseModel):
+    item_ref: str
+    ordered_quantity: Decimal
+    actual_weight: Decimal
+    unit: str = "kg"
+    scale_id: Optional[str] = None
+    operator: Optional[str] = None
+
+
+class BillItemRequest(BaseModel):
+    product_id: str
+    description: str = ""
+    quantity: Decimal
+    rate: Decimal
+    tax_rate: Decimal = Decimal("0")
+
+
+class BillCreateRequest(BaseModel):
+    customer_id: Optional[str] = None
+    items: List[BillItemRequest]
+    discount_percent: Optional[Decimal] = None
+    interstate: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Seed data (idempotent — runs once when the DB is empty)
+# ---------------------------------------------------------------------------
+def _seed(db: Session) -> None:
+    user_repo = repos.UserRepository(db)
+    if user_repo.count() > 0:
+        return
+
+    user_repo.add(
+        User(
+            "usr_demo",
+            "demo",
+            email="demo@commerce.local",
+            hashed_password=_hash_password("demo123"),
+            roles=["customer"],
+        )
+    )
+
+    customer_repo = repos.CustomerRepository(db)
+    customer_repo.add(
+        Customer(
+            "cust_demo",
+            "Demo Customer",
+            phone="9000000000",
+            email="demo@commerce.local",
+        )
+    )
+
+    product_repo = repos.ProductRepository(db)
+    for product in [
+        Product("prd_veg_tomato", "Tomato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-TOM-001", business_line="veg"),
+        Product("prd_veg_potato", "Potato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-POT-002", business_line="veg"),
+        Product("prd_fruit_apple", "Apple", category_id="fruits", unit="kg", sku="FRT-APL-001", business_line="fruits"),
+        Product("prd_kirana_rice", "Basmati Rice", category_id="kirana", unit="kg", sku="KIR-RIC-001", business_line="kirana"),
+        Product("prd_water_can", "RO Water Can (20L)", category_id="water", unit="can", sku="WAT-CAN-020", business_line="ro_water"),
+    ]:
+        product_repo.add(product)
+
+
+# ---------------------------------------------------------------------------
+# Health / meta
+# ---------------------------------------------------------------------------
+@app.get("/health")
+def health() -> Dict[str, Any]:
+    return {
+        "status": "ok",
+        "service": "commerce_platform",
+        "version": APP_VERSION,
+    }
+
+
+@app.get("/")
+def root() -> Dict[str, Any]:
+    return {
+        "service": "AI Personal Commerce Platform",
+        "version": APP_VERSION,
+        "health": "/health",
+        "docs": "/docs",
+        "openapi": "/openapi.json",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Auth / Login (M03 Identity & Access)
+# ---------------------------------------------------------------------------
+@router.post("/auth/register", status_code=201)
+def register(req: RegisterRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    user_repo = repos.UserRepository(db)
+    if user_repo.find_by_username(req.username) is not None:
+        raise HTTPException(status_code=409, detail="AUTH-0002: username already exists")
+    user = User(
+        f"usr_{uuid.uuid4().hex[:8]}",
+        req.username,
+        email=req.email,
+        hashed_password=_hash_password(req.password),
+        roles=["customer"],
+    )
+    user_repo.add(user)
+    customer = Customer(None, req.name or req.username, phone=req.phone, email=req.email)
+    repos.CustomerRepository(db).add(customer)
+    return {"user": user.to_dict(), "customer": customer.to_dict()}
+
+
+@router.post("/auth/login")
+def login(req: LoginRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    user = repos.UserRepository(db).find_by_username(req.username)
+    if user is None or user.hashed_password != _hash_password(req.password):
+        raise HTTPException(status_code=401, detail="AUTH-0003: invalid username or password")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="AUTH-0004: user is not active")
+
+    session = UserSession(
+        None,
+        user.user_id,
+        token=uuid.uuid4().hex,
+        expires_at=time.time() + SESSION_TTL_SECONDS,
+    )
+    repos.SessionRepository(db).add(session)
+    access_token = create_access_token(
+        user.user_id,
+        secret=SETTINGS.jwt_secret_key,
+        algorithm=SETTINGS.jwt_algorithm,
+        expires_in_seconds=SETTINGS.jwt_access_token_expire_minutes * 60,
+        extra={"sid": session.session_id, "roles": sorted(user.roles or [])},
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "token": session.token,
+        "session_id": session.session_id,
+        "expires_at": session.expires_at,
+        "user": user.to_dict(),
+    }
+
+
+@router.post("/auth/logout")
+def logout(session_id: str = Query(..., description="Session id returned by /auth/login"), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    session_repo = repos.SessionRepository(db)
+    session = session_repo.get(session_id)
+    if session is not None:
+        session.revoke()
+        session_repo.save(session)
+    return {"status": "ok", "session_id": session_id}
+
+
+@router.get("/auth/me")
+def me(
+    session_id: Optional[str] = Query(None, description="Session id returned by /auth/login (legacy)"),
+    authorization: Optional[str] = Header(None, description="Bearer <JWT access token>"),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    if authorization:
+        return _require_bearer(db, authorization).to_dict()
+    if not session_id:
+        raise HTTPException(status_code=401, detail="AUTH-0006: missing session_id or bearer token")
+    session = _require_session(db, session_id)
+    user = repos.UserRepository(db).get(session.user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="AUTH-0005: user not found")
+    return user.to_dict()
+
+
+
+# ---------------------------------------------------------------------------
+# Product Catalog (M05)
+# ---------------------------------------------------------------------------
+@router.get("/products")
+def list_products(
+    business_line: Optional[str] = Query(None, description="Filter by business_line"),
+    category_id: Optional[str] = Query(None, description="Filter by category_id"),
+    q: Optional[str] = Query(None, description="Case-insensitive name substring"),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    products = repos.ProductRepository(db).all()
+    if business_line:
+        try:
+            normalized = BusinessLine.parse(business_line).value
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        products = [p for p in products if p.business_line == normalized]
+    if category_id:
+        products = [p for p in products if p.category_id == category_id]
+    if q:
+        needle = q.strip().lower()
+        products = [p for p in products if needle in p.name.lower()]
+    return {"items": [p.to_dict() for p in products], "count": len(products)}
+
+
+@router.get("/products/{product_id}")
+def get_product(product_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    product = repos.ProductRepository(db).get(product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail=f"PRD-0004: unknown product {product_id!r}")
+    return product.to_dict()
+
+
+@router.post("/products", status_code=201)
+def create_product(req: ProductCreateRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    try:
+        product = Product(
+            req.product_id,
+            req.name,
+            category_id=req.category_id,
+            subcategory_id=req.subcategory_id,
+            unit=req.unit,
+            sku=req.sku,
+            business_line=_parse_business_line(req.business_line),
+            description=req.description,
+            is_active=req.is_active,
+        )
+        return repos.ProductRepository(db).add(product).to_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.patch("/products/{product_id}")
+def update_product(product_id: str, req: ProductUpdateRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    repo = repos.ProductRepository(db)
+    changes = req.model_dump(exclude_unset=True)
+    if changes.get("business_line") is not None:
+        changes["business_line"] = _parse_business_line(changes["business_line"])
+    existing = repo.get(product_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"PS-0002: unknown product {product_id!r}")
+    for field in changes:
+        if not hasattr(existing, field):
+            raise HTTPException(status_code=400, detail=f"PS-0003: unknown field {field!r}")
+    return repo.update(product_id, **changes).to_dict()
+
+
+@router.delete("/products/{product_id}")
+def delete_product(product_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    if not repos.ProductRepository(db).remove(product_id):
+        raise HTTPException(status_code=404, detail=f"PRD-0004: unknown product {product_id!r}")
+    return {"deleted": True, "product_id": product_id}
+
+
+# ---------------------------------------------------------------------------
+# Cart (M11)
+# ---------------------------------------------------------------------------
+@router.post("/cart", status_code=201)
+def create_cart(req: CartCreateRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    cart = Cart(customer_id=req.customer_id)
+    repos.CartRepository(db).add(cart)
+    return _cart_dict(cart)
+
+
+@router.get("/cart/{cart_id}")
+def get_cart(cart_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    cart = repos.CartRepository(db).get(cart_id)
+    if cart is None:
+        raise HTTPException(status_code=404, detail=f"CART-0001: unknown cart {cart_id!r}")
+    return _cart_dict(cart)
+
+
+@router.post("/cart/{cart_id}/items", status_code=201)
+def add_cart_item(cart_id: str, req: CartItemRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    repo = repos.CartRepository(db)
+    cart = repo.get(cart_id)
+    if cart is None:
+        raise HTTPException(status_code=404, detail=f"CART-0001: unknown cart {cart_id!r}")
+    try:
+        cart.add_item(CartItem(req.product_id, req.quantity, req.rate, unit=req.unit))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    repo.save(cart)
+    return _cart_dict(cart)
+
+
+# ---------------------------------------------------------------------------
+# Order Placement + My Orders (M12)
+# ---------------------------------------------------------------------------
+@router.post("/orders", status_code=201)
+def place_order(req: OrderPlaceRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    if req.cart_id:
+        cart = repos.CartRepository(db).get(req.cart_id)
+        if cart is None:
+            raise HTTPException(status_code=404, detail=f"CART-0001: unknown cart {req.cart_id!r}")
+        items = [OrderItem(i.product_id, i.quantity, i.rate, unit=i.unit) for i in cart.items]
+    else:
+        items = [OrderItem(i.product_id, i.quantity, i.rate, unit=i.unit) for i in (req.items or [])]
+
+    if not items:
+        raise HTTPException(status_code=400, detail="ORD-0002: order must contain at least one item")
+
+    try:
+        order = Order(
+            None,
+            req.customer_id,
+            items=items,
+            business_line=_parse_business_line(req.business_line),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    repos.OrderRepository(db).add(order)
+    return _order_dict(order)
+
+
+@router.get("/orders")
+def list_orders(customer_id: Optional[str] = Query(None, description="Filter by customer_id"), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    result = repos.OrderRepository(db).list(customer_id)
+    return {"items": [_order_dict(o) for o in result], "count": len(result)}
+
+
+@router.get("/orders/{order_id}")
+def get_order(order_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    order = repos.OrderRepository(db).get(order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail=f"ORD-0003: unknown order {order_id!r}")
+    return _order_dict(order)
+
+
+@router.patch("/orders/{order_id}/status")
+def update_order_status(order_id: str, req: OrderStatusRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    repo = repos.OrderRepository(db)
+    order = repo.get(order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail=f"ORD-0003: unknown order {order_id!r}")
+    try:
+        if not can_transition(order.status, req.status):
+            raise HTTPException(
+                status_code=409,
+                detail=f"ORD-0004: cannot transition {order.status} -> {req.status}",
+            )
+        order.set_status(req.status)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    repo.save(order)
+    return _order_dict(order)
+
+
+# ---------------------------------------------------------------------------
+# Weighing (M10)
+# ---------------------------------------------------------------------------
+@router.post("/weighings", status_code=201)
+def record_weighing(req: WeighingRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    try:
+        weighing = new_weighing(
+            req.item_ref,
+            req.ordered_quantity,
+            req.actual_weight,
+            unit=req.unit,
+            scale_id=req.scale_id,
+            operator=req.operator,
+        )
+        record = WeightRecordLog().record(req.item_ref, req.actual_weight, unit=req.unit, scale_id=req.scale_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    repo = repos.WeighingRepository(db)
+    repo.add_weighing(weighing)
+    repo.add_record(record)
+    return _weighing_dict(weighing)
+
+
+@router.get("/weighings/{item_ref}")
+def list_weighings(item_ref: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    records = repos.WeighingRepository(db).records_for(item_ref)
+    return {
+        "item_ref": item_ref,
+        "records": [_weight_record_dict(r) for r in records],
+        "count": len(records),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Billing / Bill (M13)
+# ---------------------------------------------------------------------------
+@router.post("/bills", status_code=201)
+def create_bill(req: BillCreateRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    bill = Bill(customer_id=req.customer_id)
+    try:
+        for item in req.items:
+            bill.add_item(
+                InvoiceItem(
+                    item.product_id,
+                    item.description,
+                    item.quantity,
+                    item.rate,
+                    tax_rate=item.tax_rate,
+                )
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    summary = BillingEngine().compute(bill, discount_percent=req.discount_percent, interstate=req.interstate)
+    bill.discount = summary.discount
+    bill.tax = summary.tax_breakdown.total_tax
+    repos.BillRepository(db).add(bill)
+    return _bill_dict(bill, summary)
+
+
+@router.get("/bills/{bill_id}")
+def get_bill(bill_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    bill = repos.BillRepository(db).get(bill_id)
+    if bill is None:
+        raise HTTPException(status_code=404, detail=f"BILL-0001: unknown bill {bill_id!r}")
+    return _bill_dict(bill)
+
+
+# Register the versioned core router after all its routes are declared.
+app.include_router(router)
+
+
+

@@ -1,0 +1,1 @@
+"""M64 Franchise Governance tests."""

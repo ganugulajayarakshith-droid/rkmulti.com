@@ -1,0 +1,1 @@
+"""M58 Franchise Management tests."""
