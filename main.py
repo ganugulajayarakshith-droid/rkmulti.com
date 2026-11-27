@@ -341,7 +341,10 @@ def health() -> Dict[str, Any]:
 
 
 @app.get("/")
-def root() -> Dict[str, Any]:
+def root():
+    index_path = os.path.join(_HERE, "index.html")
+    if os.path.exists(index_path):
+        return FileResponse(index_path, media_type="text/html")
     return {
         "service": "AI Personal Commerce Platform",
         "version": APP_VERSION,
