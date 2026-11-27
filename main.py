@@ -3,14 +3,14 @@
 Exposes the core M01-M60 APIs under the versioned ``API_V1_PREFIX`` (default
 ``/api/v1``); the resource paths below are shown without that prefix:
 
-* ``/health``               - liveness / health check
-* ``/docs``, ``/openapi.json`` - interactive OpenAPI documentation (auto)
-* ``/auth/*``               - M03 identity: register, login, logout, me
-* ``/products*``            - M05 product catalog (CRUD + filters)
-* ``/cart*``                - M11 cart / basket
-* ``/orders*``              - M12 order placement + "My Orders"
-* ``/weighings*``           - M10 weighing / variable quantity
-* ``/bills*``               - M13 billing / invoice (GST engine)
+- ``/health``               - liveness / health check
+- ``/docs``, ``/openapi.json`` - interactive OpenAPI documentation (auto)
+- ``/auth/*``               - M03 identity: register, login, logout, me
+- ``/products*``            - M05 product catalog (CRUD + filters)
+- ``/cart*``                - M11 cart / basket
+- ``/orders*``              - M12 order placement + "My Orders"
+- ``/weighings*``           - M10 weighing / variable quantity
+- ``/bills*``               - M13 billing / invoice (GST engine)
 
 Run from the ``commerce_platform`` directory::
 
@@ -41,6 +41,7 @@ if _HERE not in sys.path:
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi.responses import FileResponse  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
@@ -674,6 +675,4 @@ def get_bill(bill_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
 
 # Register the versioned core router after all its routes are declared.
 app.include_router(router)
-
-
 
