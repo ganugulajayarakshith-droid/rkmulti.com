@@ -1,1 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RK Multi — AI Personal Commerce Platform</title>
+  <style>
+    :root {
+      --bg: #11161d;
+      --card: #19212b;
+      --border: #283444;
+      --text: #e6edf3;
+      --muted: #9fb0c3;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 24px;
+    }
+    .container { max-width: 960px; margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand h1 { font-size: 1.6rem; color: var(--accent); }
+    .brand p { color: var(--muted); font-size: 0.95rem; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
+    .actions {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin: 24px 0;
+    }
+    .btn {
+      text-decoration: none;
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-weight: 500;
+      transition: border-color 0.2s;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.primary { background: var(--accent); color: #08121c; border-color: var(--accent); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+      margin-top: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card h3 { font-size: 1.05rem; margin-bottom: 6px; }
+    .card p { color: var(--muted); font-size: 0.88rem; }
+    .section-title { margin-top: 28px; font-size: 1.15rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>RK Multi</h1>
+        <p>AI Personal Commerce Platform — Catalog, Orders, Weighing &amp; Billing</p>
+      </div>
+      <div class="badge"><span class="dot"></span><span id="status-text">Checking API...</span></div>
+    </header>
 
+    <div class="actions">
+      <a class="btn primary" href="/docs">Open API Docs (/docs)</a>
+      <a class="btn" href="/health">Health Status (/health)</a>
+      <a class="btn" href="/api/v1/products">Products API</a>
+    </div>
+
+    <h2 class="section-title">Live Product Catalog</h2>
+    <div class="grid" id="product-list">
+      <div class="card"><h3>Loading products...</h3><p>Connecting to /api/v1/products</p></div>
+    </div>
+  </div>
+
+  <script>
+    fetch('/health')
+      .then(r => r.json())
+      .then(d => {
+        document.getElementById('status-text').textContent =
+          d.status === 'ok' ? `Live • v${d.version || '0.1.0'}` : 'Status Unknown';
+      })
+      .catch(() => {
+        document.getElementById('status-text').textContent = 'API Offline';
+      });
+
+    fetch('/api/v1/products')
+      .then(r => r.json())
+      .then(data => {
+        const container = document.getElementById('product-list');
+        const items = data.items || [];
+        if (!items.length) {
+          container.innerHTML = '<div class="card"><h3>No products yet</h3><p>Use /docs to add items.</p></div>';
+          return;
+        }
+        container.innerHTML = items.map(p => `
+          <div class="card">
+            <h3>${p.name}</h3>
+            <p>SKU: ${p.sku || '-'} • Unit: ${p.unit || '-'}</p>
+            <p>Line: ${p.business_line || p.category_id || 'general'}</p>
+          </div>
+        `).join('');
+      })
+      .catch(() => {
+        document.getElementById('product-list').innerHTML =
+          '<div class="card"><h3>Could not load catalog</h3><p>Check /api/v1/products</p></div>';
+      });
+  </script>
+</body>
+</html>
