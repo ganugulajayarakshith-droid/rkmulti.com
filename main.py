@@ -11,12 +11,13 @@ Exposes the core M01-M60 APIs under the versioned ``API_V1_PREFIX`` (default
 - ``/orders*``              - M12 order placement + "My Orders"
 - ``/weighings*``           - M10 weighing / variable quantity
 - ``/bills*``               - M13 billing / invoice (GST engine)
+- ``/manifest.json``, ``/sw.js`` - PWA manifest & service worker for install
 
 Run from the ``commerce_platform`` directory::
 
     uvicorn main:app --reload
 
-Persistent state lives in Supabase PostgreSQL via ``core.database`` (SQLAlchemy)
+Persistent state lives in PostgreSQL via ``core.database`` (SQLAlchemy)
 and ``core.repositories``. The schema is created and demo data is seeded on
 first startup.
 """
@@ -28,6 +29,7 @@ import logging
 import os
 import sys
 import time
+import urllib.parse
 import uuid
 from contextlib import asynccontextmanager
 from decimal import Decimal
@@ -41,7 +43,7 @@ if _HERE not in sys.path:
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
-from fastapi.responses import FileResponse  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse, Response  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
@@ -330,7 +332,7 @@ def _seed(db: Session) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Health / meta
+# Health / meta / PWA
 # ---------------------------------------------------------------------------
 @app.get("/health")
 def health() -> Dict[str, Any]:
@@ -353,6 +355,42 @@ def root():
         "docs": "/docs",
         "openapi": "/openapi.json",
     }
+
+
+@app.get("/manifest.json")
+def manifest() -> JSONResponse:
+    svg_icon = (
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'>"
+        "<rect width='192' height='192' rx='36' fill='#0f766e'/>"
+        "<text x='96' y='115' font-size='72' font-family='Arial' font-weight='bold' "
+        "fill='white' text-anchor='middle'>RK</text></svg>"
+    )
+    icon_url = "data:image/svg+xml," + urllib.parse.quote(svg_icon)
+    return JSONResponse(
+        {
+            "name": "RK Multi",
+            "short_name": "RK Multi",
+            "start_url": "/",
+            "scope": "/",
+            "display": "standalone",
+            "background_color": "#ffffff",
+            "theme_color": "#0f766e",
+            "icons": [
+                {"src": icon_url, "sizes": "192x192", "type": "image/svg+xml", "purpose": "any"},
+                {"src": icon_url, "sizes": "512x512", "type": "image/svg+xml", "purpose": "any"},
+            ],
+        }
+    )
+
+
+@app.get("/sw.js")
+def service_worker() -> Response:
+    js = """
+    self.addEventListener('install', event => { self.skipWaiting(); });
+    self.addEventListener('activate', event => { event.waitUntil(self.clients.claim()); });
+    self.addEventListener('fetch', event => { event.respondWith(fetch(event.request)); });
+    """
+    return Response(content=js, media_type="application/javascript")
 
 
 # ---------------------------------------------------------------------------
@@ -433,7 +471,6 @@ def me(
     if user is None:
         raise HTTPException(status_code=404, detail="AUTH-0005: user not found")
     return user.to_dict()
-
 
 
 # ---------------------------------------------------------------------------
@@ -675,4 +712,3 @@ def get_bill(bill_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
 
 # Register the versioned core router after all its routes are declared.
 app.include_router(router)
-
