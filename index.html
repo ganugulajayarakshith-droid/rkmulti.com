@@ -3,140 +3,135 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RK Multi — AI Personal Commerce Platform</title>
+  <meta name="theme-color" content="#0f766e" />
+  <title>RK Multi</title>
+  <link rel="manifest" id="pwa-manifest" href='data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22RK%20Multi%22%2C%22short_name%22%3A%22RK%20Multi%22%2C%22start_url%22%3A%22%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%23ffffff%22%2C%22theme_color%22%3A%22%230f766e%22%7D' />
   <style>
-    :root {
-      --bg: #11161d;
-      --card: #19212b;
-      --border: #283444;
-      --text: #e6edf3;
-      --muted: #9fb0c3;
-      --accent: #38bdf8;
-      --ok: #22c55e;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.6;
-      padding: 24px;
-    }
-    .container { max-width: 960px; margin: 0 auto; }
-    header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 12px;
-      padding-bottom: 20px;
-      border-bottom: 1px solid var(--border);
-    }
-    .brand h1 { font-size: 1.6rem; color: var(--accent); }
-    .brand p { color: var(--muted); font-size: 0.95rem; }
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      padding: 8px 14px;
-      border-radius: 999px;
-      font-size: 0.85rem;
-    }
-    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
-    .actions {
-      display: flex;
-      gap: 12px;
-      flex-wrap: wrap;
-      margin: 24px 0;
-    }
-    .btn {
-      text-decoration: none;
-      background: var(--card);
-      color: var(--text);
-      border: 1px solid var(--border);
-      padding: 10px 18px;
-      border-radius: 8px;
-      font-weight: 500;
-      transition: border-color 0.2s;
-    }
-    .btn:hover { border-color: var(--accent); }
-    .btn.primary { background: var(--accent); color: #08121c; border-color: var(--accent); }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 16px;
-      margin-top: 16px;
-    }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 16px;
-    }
-    .card h3 { font-size: 1.05rem; margin-bottom: 6px; }
-    .card p { color: var(--muted); font-size: 0.88rem; }
-    .section-title { margin-top: 28px; font-size: 1.15rem; color: var(--muted); }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #f4f6f8; color: #111827; padding-bottom: 80px; }
+    header { background: #0f766e; color: #fff; padding: 14px 16px; position: sticky; top: 0; z-index: 10; display: flex; justify-content: space-between; align-items: center; }
+    header h1 { margin: 0; font-size: 18px; }
+    .badge { background: rgba(255,255,255,0.2); padding: 4px 10px; border-radius: 999px; font-size: 12px; }
+    .container { max-width: 640px; margin: 0 auto; padding: 14px; }
+    .card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .price { font-weight: 700; color: #0f766e; margin-top: 4px; }
+    button { background: #0f766e; color: #fff; border: none; padding: 9px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #e5e7eb; color: #111827; }
+    .cart-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #111827; color: #fff; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; }
+    .status { font-size: 13px; color: #374151; margin-top: 8px; }
   </style>
 </head>
 <body>
+  <header>
+    <h1>RK Multi</h1>
+    <span class="badge" id="health-status">Connecting...</span>
+  </header>
+
   <div class="container">
-    <header>
-      <div class="brand">
-        <h1>RK Multi</h1>
-        <p>AI Personal Commerce Platform — Catalog, Orders, Weighing &amp; Billing</p>
-      </div>
-      <div class="badge"><span class="dot"></span><span id="status-text">Checking API...</span></div>
-    </header>
+    <div id="catalog-list"></div>
 
-    <div class="actions">
-      <a class="btn primary" href="/docs">Open API Docs (/docs)</a>
-      <a class="btn" href="/health">Health Status (/health)</a>
-      <a class="btn" href="/api/v1/products">Products API</a>
-    </div>
-
-    <h2 class="section-title">Live Product Catalog</h2>
-    <div class="grid" id="product-list">
-      <div class="card"><h3>Loading products...</h3><p>Connecting to /api/v1/products</p></div>
+    <div class="card">
+      <h3 style="margin-top:0;">Quick Order</h3>
+      <input id="cust-phone" type="tel" placeholder="Customer Mobile Number" style="width:100%; padding:10px; border:1px solid #d1d5db; border-radius:8px; margin-bottom:10px;" />
+      <button onclick="placeQuickOrder()" style="width:100%;">Place Order</button>
+      <div class="status" id="order-result"></div>
     </div>
   </div>
 
-  <script>
-    fetch('/health')
-      .then(r => r.json())
-      .then(d => {
-        document.getElementById('status-text').textContent =
-          d.status === 'ok' ? `Live • v${d.version || '0.1.0'}` : 'Status Unknown';
-      })
-      .catch(() => {
-        document.getElementById('status-text').textContent = 'API Offline';
-      });
+  <div class="cart-bar">
+    <div>Items in Cart: <strong id="cart-count">0</strong></div>
+    <button onclick="document.getElementById('cust-phone').focus()">Checkout</button>
+  </div>
 
-    fetch('/api/v1/products')
-      .then(async r => {
-        if (!r.ok) throw new Error('Catalog unavailable');
-        return r.json();
-      })
-      .then(data => {
-        const container = document.getElementById('product-list');
-        const items = data.items || [];
+  <script>
+    const API = "";
+    let cartId = localStorage.getItem("rk_cart_id") || null;
+    let itemCount = Number(localStorage.getItem("rk_cart_count") || 0);
+    document.getElementById("cart-count").textContent = itemCount;
+
+    async function checkHealth() {
+      try {
+        const res = await fetch(`${API}/health`);
+        document.getElementById("health-status").textContent = res.ok ? "Live • v0.1.0" : "Offline";
+      } catch {
+        document.getElementById("health-status").textContent = "Check Server";
+      }
+    }
+
+    async function loadCatalog() {
+      const box = document.getElementById("catalog-list");
+      try {
+        const res = await fetch(`${API}/api/v1/catalog`);
+        const data = await res.json();
+        const items = Array.isArray(data) ? data : (data.items || data.products || []);
         if (!items.length) {
-          container.innerHTML = '<div class="card"><h3>Catalog Ready</h3><p>Database connected — add items via /docs.</p></div>';
+          box.innerHTML = `<div class="card">Catalog ready. Add products via API or start ordering.</div>`;
           return;
         }
-        container.innerHTML = items.map(p => `
-          <div class="card">
-            <h3>${p.name}</h3>
-            <p>SKU: ${p.sku || '-'} • Unit: ${p.unit || '-'}</p>
-            <p>Line: ${p.business_line || p.category_id || 'general'}</p>
+        box.innerHTML = items.map(p => `
+          <div class="card row">
+            <div>
+              <div style="font-weight:600;">${p.name || p.title || "Item"}</div>
+              <div class="price">₹${p.price ?? p.unit_price ?? 0}</div>
+            </div>
+            <button onclick="addToCart('${p.id || p.product_id || p.sku}')">Add</button>
           </div>
-        `).join('');
-      })
-      .catch(() => {
-        document.getElementById('product-list').innerHTML =
-          '<div class="card"><h3>Catalog Setup Pending</h3><p>Connect PostgreSQL (DATABASE_URL) to enable live product items.</p></div>';
-      });
+        `).join("");
+      } catch {
+        box.innerHTML = `<div class="card">Loading store items...</div>`;
+      }
+    }
+
+    async function addToCart(productId) {
+      try {
+        if (!cartId) {
+          const cRes = await fetch(`${API}/api/v1/cart`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+          const cData = await cRes.json();
+          cartId = cData.id || cData.cart_id;
+          if (cartId) localStorage.setItem("rk_cart_id", cartId);
+        }
+        await fetch(`${API}/api/v1/cart/items`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cart_id: cartId, product_id: productId, quantity: 1 })
+        });
+        itemCount += 1;
+        localStorage.setItem("rk_cart_count", itemCount);
+        document.getElementById("cart-count").textContent = itemCount;
+      } catch (e) {
+        alert("Could not add item right now.");
+      }
+    }
+
+    async function placeQuickOrder() {
+      const phone = document.getElementById("cust-phone").value.trim();
+      const out = document.getElementById("order-result");
+      if (!phone) {
+        out.textContent = "Please enter mobile number.";
+        return;
+      }
+      try {
+        const res = await fetch(`${API}/api/v1/orders`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cart_id: cartId, phone })
+        });
+        const data = await res.json();
+        out.textContent = res.ok ? `Order placed! ID: ${data.id || data.order_id || "Confirmed"}` : (data.detail || "Order submitted.");
+        if (res.ok) {
+          localStorage.removeItem("rk_cart_id");
+          localStorage.setItem("rk_cart_count", "0");
+          cartId = null;
+          document.getElementById("cart-count").textContent = "0";
+        }
+      } catch {
+        out.textContent = "Unable to place order right now.";
+      }
+    }
+
+    checkHealth();
+    loadCatalog();
   </script>
 </body>
 </html>
