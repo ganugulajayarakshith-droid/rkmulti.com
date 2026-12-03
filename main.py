@@ -42,6 +42,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query  # noqa: E402
+from fastapi.responses import HTMLResponse  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse, Response  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
@@ -55,6 +56,7 @@ from api.v1 import (  # noqa: E402
     analytics_router,
     franchise_finance_router,
     governance_router,
+    restaurants_router,
     territories_router,
 )
 from modules.m02_business.business_line import BusinessLine  # noqa: E402
@@ -72,12 +74,69 @@ from modules.m12_order.order_status import can_transition  # noqa: E402
 from modules.m13_billing.bill import Bill  # noqa: E402
 from modules.m13_billing.billing_engine import BillingEngine, BillingSummary  # noqa: E402
 from modules.m13_billing.invoice_item import InvoiceItem  # noqa: E402
+from modules.m65_restaurant.menu_item import MenuItem  # noqa: E402
+from modules.m65_restaurant.restaurant import Restaurant  # noqa: E402
 
 logger = logging.getLogger("commerce_platform.main")
 
 APP_VERSION = "0.1.0"
 SESSION_TTL_SECONDS = 3600
 SETTINGS = get_settings()
+
+PRIVACY_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy — RK Multi</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+         max-width: 760px; margin: 40px auto; padding: 0 20px; line-height: 1.6;
+         color: #1f2937; }
+  h1 { font-size: 1.9rem; margin-bottom: 0.25rem; }
+  h2 { font-size: 1.25rem; margin-top: 1.6em; color: #0f172a; }
+  .muted { color: #6b7280; }
+  a { color: #2563eb; }
+</style>
+</head>
+<body>
+<h1>Privacy Policy</h1>
+<p class="muted">RK Multi &mdash; Rathnakrishna Multi Pvt Ltd</p>
+<p><strong>Last updated:</strong> December 3, 2026</p>
+<p>RK Multi (Rathnakrishna Multi Pvt Ltd) respects your privacy. This policy
+explains what information we collect, how we use it, and the choices you have.</p>
+
+<h2>1. Information We Collect</h2>
+<p>We collect information you provide directly &mdash; such as your name, phone
+number, email address, delivery address, and order details &mdash; when you
+register, place an order, or contact support. We also collect limited technical
+information (device type, app version, and crash logs) to keep the service
+reliable.</p>
+
+<h2>2. How We Use Your Information</h2>
+<p>We use your information to process and deliver orders, provide customer
+support, improve our services, and comply with legal obligations. We do not sell
+your personal information.</p>
+
+<h2>3. Sharing of Information</h2>
+<p>We share information only with service partners who help us operate (such as
+delivery partners and payment processors), and where required by law.</p>
+
+<h2>4. Data Security</h2>
+<p>We use reasonable technical and organisational safeguards to protect your
+data against unauthorised access, alteration, or disclosure.</p>
+
+<h2>5. Your Rights</h2>
+<p>You may request access to, correction of, or deletion of your personal
+information by contacting us at the address below.</p>
+
+<h2>6. Contact Us</h2>
+<p>Rathnakrishna Multi Pvt Ltd<br>
+Email: <a href="mailto:privacy@rkmulti.in">privacy@rkmulti.in</a></p>
+<p>For any questions about this policy, please reach out to our support team.</p>
+</body>
+</html>
+"""
 
 
 @asynccontextmanager
@@ -120,6 +179,7 @@ app.include_router(franchise_finance_router, prefix=SETTINGS.api_v1_prefix)
 app.include_router(territories_router, prefix=SETTINGS.api_v1_prefix)
 app.include_router(analytics_router, prefix=SETTINGS.api_v1_prefix)
 app.include_router(governance_router, prefix=SETTINGS.api_v1_prefix)
+app.include_router(restaurants_router, prefix=SETTINGS.api_v1_prefix)
 
 
 # ---------------------------------------------------------------------------
@@ -293,47 +353,91 @@ class BillCreateRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Seed data (idempotent — runs once when the DB is empty)
+# Seed data (idempotent — each block seeds itself exactly once)
 # ---------------------------------------------------------------------------
 def _seed(db: Session) -> None:
     user_repo = repos.UserRepository(db)
-    if user_repo.count() > 0:
+    if user_repo.count() == 0:
+        user_repo.add(
+            User(
+                "usr_demo",
+                "demo",
+                email="demo@commerce.local",
+                hashed_password=_hash_password("demo123"),
+                roles=["customer"],
+            )
+        )
+
+        repos.CustomerRepository(db).add(
+            Customer(
+                "cust_demo",
+                "Demo Customer",
+                phone="9000000000",
+                email="demo@commerce.local",
+            )
+        )
+
+        product_repo = repos.ProductRepository(db)
+        for product in [
+            Product("prd_veg_tomato", "Tomato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-TOM-001", business_line="veg"),
+            Product("prd_veg_potato", "Potato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-POT-002", business_line="veg"),
+            Product("prd_fruit_apple", "Apple", category_id="fruits", unit="kg", sku="FRT-APL-001", business_line="fruits"),
+            Product("prd_kirana_rice", "Basmati Rice", category_id="kirana", unit="kg", sku="KIR-RIC-001", business_line="kirana"),
+            Product("prd_water_can", "RO Water Can (20L)", category_id="water", unit="can", sku="WAT-CAN-020", business_line="ro_water"),
+        ]:
+            product_repo.add(product)
+
+    _seed_restaurants(db)
+
+
+def _seed_restaurants(db: Session) -> None:
+    """Seed two demo restaurants with menus (idempotent)."""
+    restaurant_repo = repos.RestaurantRepository(db)
+    if restaurant_repo.list_restaurants():
         return
 
-    user_repo.add(
-        User(
-            "usr_demo",
-            "demo",
-            email="demo@commerce.local",
-            hashed_password=_hash_password("demo123"),
-            roles=["customer"],
-        )
-    )
+    restaurants = [
+        (
+            Restaurant("rst_addagutta", "RK Kitchen Addagutta", area="Addagutta", is_open=True, prep_time_mins=20),
+            [
+                ("mnu_adda_thali", "Veg Thali", "149.00", "Meals", True),
+                ("mnu_adda_biryani", "Veg Biryani", "199.00", "Main Course", True),
+                ("mnu_adda_paneer", "Paneer Butter Masala", "249.00", "Main Course", True),
+                ("mnu_adda_dosa", "Masala Dosa", "99.00", "Breakfast", True),
+                ("mnu_adda_idli", "Idli (2 pcs)", "49.00", "Breakfast", True),
+                ("mnu_adda_curd", "Curd Rice", "89.00", "Meals", True),
+            ],
+        ),
+        (
+            Restaurant("rst_tiffins", "RK Tiffins", area="Kukatpally", is_open=True, prep_time_mins=15),
+            [
+                ("mnu_tif_dosa", "Ghee Karam Dosa", "119.00", "Tiffins", True),
+                ("mnu_tif_puri", "Puri (3 pcs)", "79.00", "Tiffins", True),
+                ("mnu_tif_vada", "Medu Vada", "69.00", "Tiffins", True),
+                ("mnu_tif_pongal", "Pongal", "99.00", "Tiffins", True),
+                ("mnu_tif_chicken", "Chicken Biryani", "299.00", "Main Course", False),
+                ("mnu_tif_coffee", "Filter Coffee", "39.00", "Beverages", True),
+            ],
+        ),
+    ]
 
-    customer_repo = repos.CustomerRepository(db)
-    customer_repo.add(
-        Customer(
-            "cust_demo",
-            "Demo Customer",
-            phone="9000000000",
-            email="demo@commerce.local",
-        )
-    )
-
-    product_repo = repos.ProductRepository(db)
-    for product in [
-        Product("prd_veg_tomato", "Tomato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-TOM-001", business_line="veg"),
-        Product("prd_veg_potato", "Potato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-POT-002", business_line="veg"),
-        Product("prd_fruit_apple", "Apple", category_id="fruits", unit="kg", sku="FRT-APL-001", business_line="fruits"),
-        Product("prd_kirana_rice", "Basmati Rice", category_id="kirana", unit="kg", sku="KIR-RIC-001", business_line="kirana"),
-        Product("prd_water_can", "RO Water Can (20L)", category_id="water", unit="can", sku="WAT-CAN-020", business_line="ro_water"),
-    ]:
-        product_repo.add(product)
+    for restaurant, menu in restaurants:
+        restaurant_repo.add_restaurant(restaurant)
+        for item_id, name, price, category, is_veg in menu:
+            restaurant_repo.add_menu_item(
+                MenuItem(item_id, restaurant.restaurant_id, name, price, category=category, is_veg=is_veg)
+            )
 
 
 # ---------------------------------------------------------------------------
 # Health / meta / PWA
 # ---------------------------------------------------------------------------
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy() -> HTMLResponse:
+    """Play Store compliance — privacy policy page for RK Multi."""
+    return HTMLResponse(content=PRIVACY_HTML, status_code=200)
+
+
 @app.get("/health")
 def health() -> Dict[str, Any]:
     return {

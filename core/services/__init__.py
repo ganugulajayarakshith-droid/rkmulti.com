@@ -9,4 +9,5 @@ from core.services.consolidated_analytics import ConsolidatedAnalyticsService  #
 from core.services.exceptions import ConflictError, NotFoundError, ServiceError  # noqa: F401
 from core.services.franchise_finance import FranchiseFinanceService  # noqa: F401
 from core.services.governance_compliance import GovernanceComplianceService  # noqa: F401
+from core.services.restaurant_management import RestaurantManagementService  # noqa: F401
 from core.services.territory_management import TerritoryManagementService  # noqa: F401

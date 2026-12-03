@@ -36,6 +36,9 @@ from modules.m12_order.order import Order
 from modules.m12_order.order_item import OrderItem
 from modules.m13_billing.bill import Bill
 from modules.m13_billing.invoice_item import InvoiceItem
+from modules.m65_restaurant.kitchen_order import KitchenOrder
+from modules.m65_restaurant.menu_item import MenuItem
+from modules.m65_restaurant.restaurant import Restaurant
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +168,35 @@ def _weight_record_to_domain(row: m.WeightRecord) -> WeightRecord:
         scale_id=row.scale_id,
         recorded_at=row.recorded_at,
     )
+
+
+def _restaurant_to_domain(row: m.Restaurant) -> Restaurant:
+    return Restaurant(
+        row.restaurant_id,
+        row.name,
+        area=row.area,
+        is_open=row.is_open,
+        prep_time_mins=row.prep_time_mins,
+    )
+
+
+def _menu_item_to_domain(row: m.MenuItem) -> MenuItem:
+    return MenuItem(
+        row.item_id,
+        row.restaurant_id,
+        row.name,
+        row.price,
+        category=row.category,
+        is_veg=row.is_veg,
+        is_available=row.is_available,
+    )
+
+
+def _kitchen_order_to_domain(row: m.KitchenOrder) -> KitchenOrder:
+    kot = KitchenOrder(row.kot_id, row.restaurant_id, status=row.status, created_at=row.created_at)
+    for item in row.items or []:
+        kot.add_item(item)
+    return kot
 
 
 # ---------------------------------------------------------------------------
@@ -546,6 +578,101 @@ class BillRepository:
 
     def count(self) -> int:
         return self.session.query(m.Bill).count()
+
+
+# ---------------------------------------------------------------------------
+# M65 Restaurant / Menu / Kitchen Order Queue (KOT)
+# ---------------------------------------------------------------------------
+class RestaurantRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    # -- restaurants ---------------------------------------------------------
+    def add_restaurant(self, restaurant: Restaurant) -> Restaurant:
+        self.session.add(
+            m.Restaurant(
+                restaurant_id=restaurant.restaurant_id,
+                name=restaurant.name,
+                area=restaurant.area,
+                is_open=restaurant.is_open,
+                prep_time_mins=restaurant.prep_time_mins,
+            )
+        )
+        self.session.commit()
+        return restaurant
+
+    def get_restaurant(self, restaurant_id: str) -> Optional[Restaurant]:
+        row = self.session.get(m.Restaurant, restaurant_id)
+        return _restaurant_to_domain(row) if row else None
+
+    def list_restaurants(self) -> List[Restaurant]:
+        return [
+            _restaurant_to_domain(r)
+            for r in self.session.query(m.Restaurant).order_by(m.Restaurant.restaurant_id).all()
+        ]
+
+    # -- menu items ----------------------------------------------------------
+    def add_menu_item(self, item: MenuItem) -> MenuItem:
+        self.session.add(
+            m.MenuItem(
+                item_id=item.item_id,
+                restaurant_id=item.restaurant_id,
+                name=item.name,
+                price=item.price,
+                category=item.category,
+                is_veg=item.is_veg,
+                is_available=item.is_available,
+            )
+        )
+        self.session.commit()
+        return item
+
+    def get_menu_item(self, item_id: str) -> Optional[MenuItem]:
+        row = self.session.get(m.MenuItem, item_id)
+        return _menu_item_to_domain(row) if row else None
+
+    def list_menu_items(self, restaurant_id: str) -> List[MenuItem]:
+        rows = (
+            self.session.query(m.MenuItem)
+            .filter(m.MenuItem.restaurant_id == restaurant_id)
+            .order_by(m.MenuItem.item_id)
+            .all()
+        )
+        return [_menu_item_to_domain(r) for r in rows]
+
+    # -- kitchen orders (KOT) -------------------------------------------------
+    def add_kot(self, kot: KitchenOrder) -> KitchenOrder:
+        self.session.add(
+            m.KitchenOrder(
+                kot_id=kot.kot_id,
+                restaurant_id=kot.restaurant_id,
+                status=kot.status,
+                items=[it.to_dict() for it in kot.items],
+                created_at=kot.created_at,
+            )
+        )
+        self.session.commit()
+        return kot
+
+    def get_kot(self, kot_id: str) -> Optional[KitchenOrder]:
+        row = self.session.get(m.KitchenOrder, kot_id)
+        return _kitchen_order_to_domain(row) if row else None
+
+    def list_kots(self, restaurant_id: str) -> List[KitchenOrder]:
+        rows = (
+            self.session.query(m.KitchenOrder)
+            .filter(m.KitchenOrder.restaurant_id == restaurant_id)
+            .order_by(m.KitchenOrder.created_at)
+            .all()
+        )
+        return [_kitchen_order_to_domain(r) for r in rows]
+
+    def save_kot(self, kot: KitchenOrder) -> KitchenOrder:
+        row = self.session.get(m.KitchenOrder, kot.kot_id)
+        if row is not None:
+            row.status = kot.status
+            self.session.commit()
+        return kot
 
 
 # ---------------------------------------------------------------------------

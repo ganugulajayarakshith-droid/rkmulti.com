@@ -658,6 +658,83 @@ class GovernanceAuditLog(Base):
         }
 
 
+class Restaurant(Base):
+    """M65 — persisted restaurant outlet."""
+
+    __tablename__ = "restaurants"
+
+    restaurant_id = Column(String(64), primary_key=True)
+    name = Column(String(255), nullable=False)
+    area = Column(String(255), nullable=True)
+    is_open = Column(Boolean, nullable=False, default=True)
+    prep_time_mins = Column(Integer, nullable=False, default=0)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "restaurant_id": self.restaurant_id,
+            "name": self.name,
+            "area": self.area,
+            "is_open": self.is_open,
+            "prep_time_mins": self.prep_time_mins,
+        }
+
+
+class MenuItem(Base):
+    """M65 — persisted restaurant menu item."""
+
+    __tablename__ = "menu_items"
+
+    item_id = Column(String(64), primary_key=True)
+    restaurant_id = Column(String(64), ForeignKey("restaurants.restaurant_id"), nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    price = Column(Numeric(20, 2), nullable=False, default=0)
+    category = Column(String(64), nullable=True)
+    is_veg = Column(Boolean, nullable=False, default=True)
+    is_available = Column(Boolean, nullable=False, default=True)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "item_id": self.item_id,
+            "restaurant_id": self.restaurant_id,
+            "name": self.name,
+            "price": _money(self.price),
+            "category": self.category,
+            "is_veg": self.is_veg,
+            "is_available": self.is_available,
+        }
+
+
+class KitchenOrder(Base):
+    """M65 — persisted kitchen order ticket (KOT)."""
+
+    __tablename__ = "kitchen_orders"
+
+    kot_id = Column(String(64), primary_key=True)
+    restaurant_id = Column(String(64), ForeignKey("restaurants.restaurant_id"), nullable=False, index=True)
+    status = Column(String(32), nullable=False, default="new")
+    items = Column(JSON, nullable=False, default=list)
+    created_at = Column(Float, nullable=False, default=0.0)
+
+    @property
+    def is_active(self) -> bool:
+        return self.status != "delivered"
+
+    @property
+    def item_count(self) -> int:
+        return len(self.items or [])
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "kot_id": self.kot_id,
+            "restaurant_id": self.restaurant_id,
+            "status": self.status,
+            "is_active": self.is_active,
+            "items": self.items or [],
+            "item_count": self.item_count,
+            "created_at": self.created_at,
+        }
+
+
 # Convenience export used by ``core.repositories`` and ``main``.
 ALL_MODELS: List[type] = [
     User,
@@ -683,6 +760,9 @@ ALL_MODELS: List[type] = [
     ComplianceControl,
     ComplianceResult,
     GovernanceAuditLog,
+    Restaurant,
+    MenuItem,
+    KitchenOrder,
 ]
 
 

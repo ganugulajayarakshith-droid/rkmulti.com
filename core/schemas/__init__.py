@@ -22,6 +22,12 @@ from core.schemas.governance import (  # noqa: F401
     RuleCreateRequest,
     RuleEvaluateRequest,
 )
+from core.schemas.restaurant import (  # noqa: F401
+    KotCreateRequest,
+    KotItemRequest,
+    MenuItemCreateRequest,
+    RestaurantCreateRequest,
+)
 from core.schemas.territory import (  # noqa: F401
     DeliveryZoneCreateRequest,
     ServiceabilityRequest,
