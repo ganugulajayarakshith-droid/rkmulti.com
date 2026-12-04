@@ -1,17 +1,25 @@
-"""FastAPI entrypoint for the AI Personal Commerce Platform.
+"""FastAPI entrypoint for RK Multi (Rathnakrishna Multi Pvt Ltd).
 
-Exposes the core M01-M60 APIs under the versioned ``API_V1_PREFIX`` (default
-``/api/v1``); the resource paths below are shown without that prefix:
+Serves the mobile-first customer + kitchen PWA and the versioned REST APIs.
 
-- ``/health``               - liveness / health check
-- ``/docs``, ``/openapi.json`` - interactive OpenAPI documentation (auto)
-- ``/auth/*``               - M03 identity: register, login, logout, me
-- ``/products*``            - M05 product catalog (CRUD + filters)
-- ``/cart*``                - M11 cart / basket
-- ``/orders*``              - M12 order placement + "My Orders"
-- ``/weighings*``           - M10 weighing / variable quantity
-- ``/bills*``               - M13 billing / invoice (GST engine)
-- ``/manifest.json``, ``/sw.js`` - PWA manifest & service worker for install
+Unversioned endpoints:
+
+* ``/``                      - PWA app shell (customer + kitchen views)
+* ``/privacy``               - Play Store privacy policy (HTML)
+* ``/health``                - liveness / health check
+* ``/manifest.json``         - PWA web app manifest
+* ``/sw.js``                 - service worker
+* ``/docs``, ``/openapi.json`` - interactive OpenAPI documentation (auto)
+
+Versioned APIs under ``API_V1_PREFIX`` (default ``/api/v1``):
+
+* ``/auth/*``                - M03 identity: register, login, logout, me
+* ``/products*``             - M05 product catalog (CRUD + filters)
+* ``/cart*``                 - M11 cart / basket
+* ``/orders*``               - M12 order placement + "My Orders"
+* ``/weighings*``            - M10 weighing / variable quantity
+* ``/bills*``                - M13 billing / invoice (GST engine)
+* ``/restaurants*``          - M65 multi-restaurant / menu / kitchen order queue
 
 Run from the ``commerce_platform`` directory::
 
@@ -80,7 +88,7 @@ from modules.m14_payment.payment_method import PaymentMethod  # noqa: E402
 
 logger = logging.getLogger("commerce_platform.main")
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 SESSION_TTL_SECONDS = 3600
 SETTINGS = get_settings()
 STATIC_DIR = os.path.join(_HERE, "static")
@@ -104,35 +112,62 @@ PRIVACY_HTML = """<!DOCTYPE html>
 <body>
 <h1>Privacy Policy</h1>
 <p class="muted">RK Multi &mdash; Rathnakrishna Multi Pvt Ltd</p>
-<p><strong>Last updated:</strong> December 3, 2026</p>
-<p>RK Multi (Rathnakrishna Multi Pvt Ltd) respects your privacy. This policy
-explains what information we collect, how we use it, and the choices you have.</p>
+<p><strong>Effective date:</strong> December 3, 2026</p>
+<p>RK Multi ("we", "our", or "us") is operated by Rathnakrishna Multi Pvt Ltd.
+This Privacy Policy explains what information we collect, how we use it, and
+the choices you have when you use the RK Multi application and website.</p>
 
 <h2>1. Information We Collect</h2>
 <p>We collect information you provide directly &mdash; such as your name, phone
 number, email address, delivery address, and order details &mdash; when you
 register, place an order, or contact support. We also collect limited technical
-information (device type, app version, and crash logs) to keep the service
-reliable.</p>
+information (device type, operating system, app version, and crash logs) to
+keep the service reliable, and basic usage data such as which restaurants and
+menu items you view.</p>
 
 <h2>2. How We Use Your Information</h2>
 <p>We use your information to process and deliver orders, provide customer
-support, improve our services, and comply with legal obligations. We do not sell
-your personal information.</p>
+support, personalise your experience, improve our services, and comply with
+legal obligations. We do not sell your personal information to third parties.</p>
 
 <h2>3. Sharing of Information</h2>
-<p>We share information only with service partners who help us operate (such as
-delivery partners and payment processors), and where required by law.</p>
+<p>We share information only with service partners who help us operate &mdash;
+such as delivery partners and payment processors &mdash; and where disclosure is
+required by law or necessary to protect the rights, property, or safety of our
+users and the public.</p>
 
-<h2>4. Data Security</h2>
+<h2>4. Data Retention</h2>
+<p>We retain your personal information only for as long as necessary to fulfil
+the purposes described in this policy, including to meet legal, accounting, or
+reporting obligations. When it is no longer needed, we delete or anonymise it.</p>
+
+<h2>5. Data Security</h2>
 <p>We use reasonable technical and organisational safeguards to protect your
-data against unauthorised access, alteration, or disclosure.</p>
+data against unauthorised access, alteration, disclosure, or destruction.
+However, no method of transmission over the internet is completely secure.</p>
 
-<h2>5. Your Rights</h2>
+<h2>6. Children's Privacy</h2>
+<p>Our services are not directed to children under the age of 13, and we do not
+knowingly collect personal information from children. If you believe a child
+has provided us with personal information, please contact us and we will delete
+it.</p>
+
+<h2>7. Your Rights</h2>
 <p>You may request access to, correction of, or deletion of your personal
-information by contacting us at the address below.</p>
+information, or withdraw consent where applicable, by contacting us at the
+address below. We will respond to your request within a reasonable timeframe.</p>
 
-<h2>6. Contact Us</h2>
+<h2>8. Third-Party Links</h2>
+<p>Our service may contain links to third-party websites or services. We are not
+responsible for the privacy practices of those third parties, and we encourage
+you to review their privacy policies.</p>
+
+<h2>9. Changes to This Policy</h2>
+<p>We may update this Privacy Policy from time to time. When we do, we will
+revise the "Effective date" above. Your continued use of the service after any
+changes means you accept the updated policy.</p>
+
+<h2>10. Contact Us</h2>
 <p>Rathnakrishna Multi Pvt Ltd<br>
 Email: <a href="mailto:privacy@rkmulti.in">privacy@rkmulti.in</a></p>
 <p>For any questions about this policy, please reach out to our support team.</p>
@@ -144,20 +179,25 @@ Email: <a href="mailto:privacy@rkmulti.in">privacy@rkmulti.in</a></p>
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Bootstrap schema and seed demo data on startup (best-effort)."""
+    session = None
     try:
         init_db()
-        _seed(get_session_factory()())
+        session = get_session_factory()()
+        _seed(session)
         logger.info("database schema initialized and demo data seeded")
     except Exception as exc:  # noqa: BLE001 - don't crash boot on bad creds
         logger.warning("database initialization skipped: %s", exc)
+    finally:
+        if session is not None:
+            session.close()
     yield
 
 
 app = FastAPI(
     title=SETTINGS.app_name,
-    description="Core APIs for M01-M60: Auth/Login, Product Catalog, Order "
-    "Placement, Weighing/Bill, and My Orders. All versioned endpoints are "
-    f"mounted under {SETTINGS.api_v1_prefix}.",
+    description="RK Multi customer + kitchen PWA and REST APIs: auth, catalog, "
+    "cart, orders, billing, and multi-restaurant menu / kitchen order queue (KOT). "
+    f"All versioned endpoints are mounted under {SETTINGS.api_v1_prefix}.",
     version=APP_VERSION,
     lifespan=lifespan,
 )
@@ -527,6 +567,16 @@ def manifest_json() -> FileResponse:
     return FileResponse(os.path.join(STATIC_DIR, "manifest.webmanifest"), media_type="application/manifest+json")
 
 
+@app.get("/.well-known/apple-app-site-association", include_in_schema=False)
+def apple_app_site_association() -> FileResponse:
+    return FileResponse(
+        os.path.join(STATIC_DIR, ".well-known", "apple-app-site-association"),
+        media_type="application/json",
+    )
+
+
+# Well-known URLs (Play Store App Links / iOS universal links readiness).
+app.mount("/.well-known", StaticFiles(directory=os.path.join(STATIC_DIR, ".well-known")), name="well-known")
 # ---------------------------------------------------------------------------
 # Auth / Login (M03 Identity & Access)
 # ---------------------------------------------------------------------------

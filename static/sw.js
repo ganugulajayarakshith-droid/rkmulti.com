@@ -5,7 +5,7 @@ const SHELL = [
   '/static/app.js',
   '/static/style.css',
   '/static/icon.svg',
-  '/manifest.webmanifest'
+  '/manifest.json'
 ];
 
 self.addEventListener('install', (event) => {

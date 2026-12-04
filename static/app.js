@@ -74,6 +74,11 @@ function toast(message) {
   node._t = setTimeout(() => node.classList.add('hidden'), 2600);
 }
 
+function setLoading(box, text) {
+  box.innerHTML = '';
+  box.appendChild(el('p', 'muted loading', text || 'Loading…'));
+}
+
 function vegBadge(isVeg) {
   return el('span', 'badge ' + (isVeg ? 'veg' : 'nonveg'), isVeg ? 'VEG' : 'NON-VEG');
 }
@@ -204,11 +209,13 @@ async function refreshCustomer() {
 
 async function loadRestaurants() {
   const box = $('customer-restaurants');
+  setLoading(box, 'Loading restaurants…');
   try {
     const data = await api('/restaurants');
     box.innerHTML = '';
     box.appendChild(el('h2', null, 'Restaurants'));
     const grid = el('div', 'grid');
+    if (!data.items.length) grid.appendChild(el('p', 'muted', 'No restaurants yet — check back soon.'));
     data.items.forEach((r) => {
       const card = el('div', 'card');
       const head = el('div', 'card-head');
@@ -229,6 +236,7 @@ async function loadRestaurants() {
 
 async function loadMenu(restaurantId) {
   const box = $('customer-menu');
+  setLoading(box, 'Loading menu…');
   try {
     const menu = await api('/restaurants/' + restaurantId + '/menu');
     box.innerHTML = '';
@@ -249,7 +257,8 @@ async function loadMenu(restaurantId) {
 
     const items = menu.items.filter((i) => vegFilter === 'all' || (vegFilter === 'veg' ? i.is_veg : !i.is_veg));
     const grid = el('div', 'grid');
-    if (!items.length) grid.appendChild(el('p', 'muted', 'Nothing here.'));
+    if (!menu.items.length) grid.appendChild(el('p', 'muted', 'This restaurant has no menu items yet.'));
+    else if (!items.length) grid.appendChild(el('p', 'muted', 'No ' + (vegFilter === 'veg' ? 'veg' : 'non-veg') + ' items in this category.'));
     items.forEach((item) => {
       const card = el('div', 'card menu-item');
       const head = el('div', 'card-head');
@@ -364,6 +373,7 @@ async function placeOrder() {
     $('cart-panel').classList.add('hidden');
     $('customer-menu').classList.add('hidden');
     $('customer-restaurants').classList.add('hidden');
+    toast('Order placed! Track it live below.');
     startTracker(restaurantId, kot.kot_id, order);
   } catch (e) { toast(e.message); }
 }
@@ -509,6 +519,7 @@ async function refreshKitchen() {
 
 async function loadKitchenRestaurants() {
   const box = $('kitchen-selector');
+  setLoading(box, 'Loading restaurants…');
   try {
     const data = await api('/restaurants');
     box.innerHTML = '';
@@ -529,6 +540,7 @@ async function loadKitchenRestaurants() {
 
 async function loadKots(restaurantId) {
   const box = $('kitchen-kots');
+  setLoading(box, 'Loading kitchen queue…');
   try {
     const data = await api('/restaurants/' + restaurantId + '/kot');
     box.innerHTML = '';
@@ -560,6 +572,7 @@ async function loadKots(restaurantId) {
         adv.addEventListener('click', async () => {
           try {
             await api('/restaurants/' + restaurantId + '/kot/' + kot.kot_id + '/advance', { method: 'POST' });
+            toast('Order advanced to ' + STAGE_LABELS[next]);
             loadKots(restaurantId);
           } catch (e) { toast(e.message); }
         });
@@ -575,10 +588,12 @@ async function loadKots(restaurantId) {
 
 async function loadKitchenMenu(restaurantId) {
   const box = $('kitchen-menu');
+  setLoading(box, 'Loading menu…');
   try {
     const menu = await api('/restaurants/' + restaurantId + '/menu');
     box.innerHTML = '';
     box.appendChild(el('h2', null, 'Menu availability'));
+    if (!menu.items.length) box.appendChild(el('p', 'muted', 'No menu items yet.'));
     menu.items.forEach((item) => {
       const row = el('div', 'card row');
       const info = el('div');
