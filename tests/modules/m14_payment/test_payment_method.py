@@ -15,6 +15,8 @@ class PaymentMethodTests(unittest.TestCase):
 
     def test_all_values(self) -> None:
         self.assertIn("cash", PaymentMethod.all_values())
+        self.assertIn("cod", PaymentMethod.all_values())
+        self.assertIn("upi", PaymentMethod.all_values())
 
 
 if __name__ == "__main__":

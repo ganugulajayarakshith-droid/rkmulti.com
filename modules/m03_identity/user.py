@@ -26,6 +26,8 @@ class User:
         username: str,
         *,
         email: Optional[str] = None,
+        phone: Optional[str] = None,
+        customer_id: Optional[str] = None,
         hashed_password: Optional[str] = None,
         status: str = "active",
         roles: Optional[Iterable[str]] = None,
@@ -39,6 +41,8 @@ class User:
         self.user_id = user_id.strip()
         self.username = username.strip()
         self.email = email.strip() if email else None
+        self.phone = phone.strip() if phone else None
+        self.customer_id = customer_id.strip() if customer_id else None
         self.hashed_password = hashed_password
         self.status = status
         self.roles: Set[str] = set()
@@ -67,6 +71,8 @@ class User:
             "user_id": self.user_id,
             "username": self.username,
             "email": self.email,
+            "phone": self.phone,
+            "customer_id": self.customer_id,
             "status": self.status,
             "roles": sorted(self.roles),
         }

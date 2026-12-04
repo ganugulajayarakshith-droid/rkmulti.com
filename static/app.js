@@ -1,0 +1,609 @@
+'use strict';
+
+const API = '/api/v1';
+const STAGES = ['new', 'accepted', 'preparing', 'ready', 'out_for_delivery', 'delivered'];
+const STAGE_LABELS = {
+  new: 'NEW',
+  accepted: 'ACCEPTED',
+  preparing: 'PREPARING',
+  ready: 'READY',
+  out_for_delivery: 'OUT FOR DELIVERY',
+  delivered: 'DELIVERED'
+};
+
+let mode = 'customer';
+let cart = [];
+let currentRestaurant = null;
+let currentKitchenRestaurant = null;
+let vegFilter = 'all';
+let tracking = false;
+let trackerTimer = null;
+let ordersTimer = null;
+let paymentMethod = 'cod';
+
+// Auth/session state (persisted in localStorage for the demo PWA).
+let session = loadSession();
+const UPI_ID = 'rkmulti@upi';
+
+function loadSession() {
+  try {
+    return JSON.parse(localStorage.getItem('rkmulti_session') || 'null') || { token: null, user: null };
+  } catch (e) {
+    return { token: null, user: null };
+  }
+}
+
+function saveSession() {
+  try { localStorage.setItem('rkmulti_session', JSON.stringify(session)); } catch (e) {}
+}
+
+function isLoggedIn() { return !!(session && session.user); }
+function hasRole(role) { return !!(session && session.user && (session.user.roles || []).includes(role)); }
+function currentCustomerId() {
+  return (session && session.user && session.user.customer_id) || 'cust_demo';
+}
+
+const $ = (id) => document.getElementById(id);
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function inr(value) {
+  return '₹' + Number(value).toFixed(2);
+}
+
+async function api(path, options) {
+  const res = await fetch(API + path, options);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { const data = await res.json(); detail = data.detail || detail; } catch (e) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+function toast(message) {
+  const node = $('toast');
+  node.textContent = message;
+  node.classList.remove('hidden');
+  clearTimeout(node._t);
+  node._t = setTimeout(() => node.classList.add('hidden'), 2600);
+}
+
+function vegBadge(isVeg) {
+  return el('span', 'badge ' + (isVeg ? 'veg' : 'nonveg'), isVeg ? 'VEG' : 'NON-VEG');
+}
+
+function setMode(next) {
+  if (next === 'kitchen' && !hasRole('vendor') && !hasRole('kitchen')) {
+    openAuthPanel();
+    toast('Login as a vendor/kitchen to manage orders');
+    return;
+  }
+  mode = next;
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.mode === next));
+  $('view-customer').classList.toggle('active', next === 'customer');
+  $('view-orders').classList.toggle('active', next === 'orders');
+  $('view-kitchen').classList.toggle('active', next === 'kitchen');
+  $('cart').classList.add('hidden');
+  stopOrdersPolling();
+  if (next === 'customer') refreshCustomer();
+  else if (next === 'orders') { loadOrderHistory(); startOrdersPolling(); }
+  else refreshKitchen();
+}
+
+document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => setMode(tab.dataset.mode)));
+
+/* ================= AUTH ================= */
+
+function renderAuthChip() {
+  const chip = $('auth-chip');
+  if (isLoggedIn()) {
+    const user = session.user;
+    const roleLabel = (hasRole('vendor') || hasRole('kitchen')) ? 'Kitchen' : 'Customer';
+    chip.textContent = user.username + ' · ' + roleLabel;
+    chip.classList.add('logged-in');
+  } else {
+    chip.textContent = 'Login';
+    chip.classList.remove('logged-in');
+  }
+}
+
+$('auth-chip').addEventListener('click', () => {
+  if (isLoggedIn()) doLogout(); else openAuthPanel();
+});
+
+function openAuthPanel() {
+  const panel = $('auth-panel');
+  panel.innerHTML = '';
+  const inner = el('div', 'sheet-inner');
+
+  inner.appendChild(el('h2', null, 'Login'));
+  const form = el('div', 'auth-form');
+  const idInput = el('input', 'input');
+  idInput.placeholder = 'Phone or email';
+  const pwInput = el('input', 'input');
+  pwInput.type = 'password';
+  pwInput.placeholder = 'Password';
+  form.appendChild(idInput);
+  form.appendChild(pwInput);
+
+  const submit = el('button', 'btn primary wide', 'Login');
+  submit.addEventListener('click', async () => {
+    const val = idInput.value.trim();
+    if (!val) { toast('Enter phone or email'); return; }
+    try {
+      const body = { password: pwInput.value };
+      if (val.includes('@')) body.email = val; else body.phone = val;
+      await doLogin(body);
+      panel.classList.add('hidden');
+    } catch (e) { toast(e.message); }
+  });
+  form.appendChild(submit);
+  inner.appendChild(form);
+
+  inner.appendChild(el('p', 'muted', 'Demo quick login'));
+  const quickRow = el('div', 'row');
+  const qCustomer = el('button', 'btn outline', 'Customer');
+  const qKitchen = el('button', 'btn outline', 'Kitchen');
+  qCustomer.addEventListener('click', () => doQuickLogin('customer').then(() => panel.classList.add('hidden')).catch((e) => toast(e.message)));
+  qKitchen.addEventListener('click', () => doQuickLogin('kitchen').then(() => panel.classList.add('hidden')).catch((e) => toast(e.message)));
+  quickRow.appendChild(qCustomer);
+  quickRow.appendChild(qKitchen);
+  inner.appendChild(quickRow);
+
+  const close = el('button', 'btn ghost wide', 'Close');
+  close.addEventListener('click', () => panel.classList.add('hidden'));
+  inner.appendChild(close);
+
+  panel.appendChild(inner);
+  panel.classList.remove('hidden');
+  panel.onclick = (e) => { if (e.target === panel) panel.classList.add('hidden'); };
+}
+
+async function doLogin(body) {
+  const data = await api('/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  applyLogin(data);
+}
+
+async function doQuickLogin(role) {
+  const data = await api('/auth/quick-login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: role }) });
+  applyLogin(data);
+}
+
+function applyLogin(data) {
+  session = { token: data.access_token, session_id: data.session_id, user: data.user };
+  saveSession();
+  renderAuthChip();
+  toast('Logged in as ' + data.user.username);
+  if (hasRole('vendor') || hasRole('kitchen')) setMode('kitchen'); else setMode('customer');
+}
+
+async function doLogout() {
+  try {
+    if (session && session.session_id) await api('/auth/logout?session_id=' + encodeURIComponent(session.session_id), { method: 'POST' });
+  } catch (e) {}
+  session = { token: null, user: null };
+  saveSession();
+  renderAuthChip();
+  setMode('customer');
+  toast('Logged out');
+}
+
+/* ================= CUSTOMER ================= */
+
+async function refreshCustomer() {
+  await loadRestaurants();
+  if (currentRestaurant && !tracking) await loadMenu(currentRestaurant.restaurant_id);
+  renderCartBar();
+}
+
+async function loadRestaurants() {
+  const box = $('customer-restaurants');
+  try {
+    const data = await api('/restaurants');
+    box.innerHTML = '';
+    box.appendChild(el('h2', null, 'Restaurants'));
+    const grid = el('div', 'grid');
+    data.items.forEach((r) => {
+      const card = el('div', 'card');
+      const head = el('div', 'card-head');
+      head.appendChild(el('h3', null, r.name));
+      head.appendChild(el('span', 'badge ' + (r.is_open ? 'open' : 'closed'), r.is_open ? 'Open' : 'Closed'));
+      card.appendChild(head);
+      if (r.area) card.appendChild(el('div', 'prep', r.area));
+      card.appendChild(el('div', 'prep', 'Prep time ~ ' + r.prep_time_mins + ' min'));
+      card.addEventListener('click', () => { currentRestaurant = r; vegFilter = 'all'; loadMenu(r.restaurant_id); });
+      grid.appendChild(card);
+    });
+    box.appendChild(grid);
+  } catch (e) {
+    box.innerHTML = '';
+    box.appendChild(el('p', 'muted', 'Could not load restaurants: ' + e.message));
+  }
+}
+
+async function loadMenu(restaurantId) {
+  const box = $('customer-menu');
+  try {
+    const menu = await api('/restaurants/' + restaurantId + '/menu');
+    box.innerHTML = '';
+    box.classList.remove('hidden');
+
+    const back = el('button', 'back', '← All restaurants');
+    back.addEventListener('click', () => { currentRestaurant = null; box.classList.add('hidden'); loadRestaurants(); renderCartBar(); });
+    box.appendChild(back);
+    box.appendChild(el('h2', null, currentRestaurant ? currentRestaurant.name : 'Menu'));
+
+    const bar = el('div', 'filter-bar');
+    [['all', 'All'], ['veg', 'Veg'], ['nonveg', 'Non-Veg']].forEach(([val, label]) => {
+      const chip = el('button', 'chip' + (vegFilter === val ? ' active' : ''), label);
+      chip.addEventListener('click', () => { vegFilter = val; loadMenu(restaurantId); });
+      bar.appendChild(chip);
+    });
+    box.appendChild(bar);
+
+    const items = menu.items.filter((i) => vegFilter === 'all' || (vegFilter === 'veg' ? i.is_veg : !i.is_veg));
+    const grid = el('div', 'grid');
+    if (!items.length) grid.appendChild(el('p', 'muted', 'Nothing here.'));
+    items.forEach((item) => {
+      const card = el('div', 'card menu-item');
+      const head = el('div', 'card-head');
+      head.appendChild(el('h3', null, item.name));
+      head.appendChild(vegBadge(item.is_veg));
+      card.appendChild(head);
+      if (item.category) card.appendChild(el('div', 'prep', item.category));
+      const row = el('div', 'row');
+      row.appendChild(el('span', 'price', inr(item.price)));
+      const btn = el('button', 'btn small', item.is_available ? 'Add' : 'Out');
+      btn.disabled = !item.is_available;
+      btn.addEventListener('click', () => { addToCart(item); });
+      row.appendChild(btn);
+      card.appendChild(row);
+      grid.appendChild(card);
+    });
+    box.appendChild(grid);
+  } catch (e) {
+    box.innerHTML = '';
+    box.appendChild(el('p', 'muted', 'Could not load menu: ' + e.message));
+  }
+}
+
+function addToCart(item) {
+  const existing = cart.find((c) => c.menu_item_id === item.item_id);
+  if (existing) existing.quantity += 1;
+  else cart.push({ menu_item_id: item.item_id, name: item.name, price: item.price, quantity: 1 });
+  renderCartBar();
+  toast('Added ' + item.name);
+}
+
+function cartCount() { return cart.reduce((n, c) => n + c.quantity, 0); }
+function cartTotal() { return cart.reduce((t, c) => t + Number(c.price) * c.quantity, 0); }
+
+function renderCartBar() {
+  const bar = $('cart');
+  if (mode !== 'customer' || !currentRestaurant || tracking || cart.length === 0) { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  $('cart-count').textContent = cartCount() + (cartCount() === 1 ? ' item' : ' items');
+  $('cart-total').textContent = inr(cartTotal());
+}
+
+function openCart() {
+  const panel = $('cart-panel');
+  panel.innerHTML = '';
+  const inner = el('div', 'sheet-inner');
+  inner.appendChild(el('h2', null, 'Your order'));
+  cart.forEach((c) => {
+    const row = el('div', 'row');
+    const info = el('div');
+    info.appendChild(el('div', null, c.name));
+    info.appendChild(el('div', 'muted', inr(c.price) + ' each'));
+    row.appendChild(info);
+    const qty = el('div', 'row');
+    const minus = el('button', 'btn ghost small', '−');
+    const plus = el('button', 'btn small', '+');
+    const label = el('span', null, String(c.quantity));
+    minus.addEventListener('click', () => { c.quantity -= 1; if (c.quantity <= 0) cart = cart.filter((x) => x !== c); renderCartBar(); openCart(); });
+    plus.addEventListener('click', () => { c.quantity += 1; renderCartBar(); openCart(); });
+    qty.appendChild(minus); qty.appendChild(label); qty.appendChild(plus);
+    row.appendChild(qty);
+    inner.appendChild(row);
+  });
+  // Payment method selection (COD / UPI)
+  inner.appendChild(el('h3', 'pay-title', 'Payment method'));
+  const payWrap = el('div', 'pay-options');
+  const cod = el('button', 'pay-option' + (paymentMethod === 'cod' ? ' active' : ''), 'Cash on Delivery');
+  const upi = el('button', 'pay-option' + (paymentMethod === 'upi' ? ' active' : ''), 'UPI');
+  payWrap.appendChild(cod);
+  payWrap.appendChild(upi);
+  inner.appendChild(payWrap);
+
+  const upiInfo = el('div', 'upi-info' + (paymentMethod === 'upi' ? '' : ' hidden'));
+  upiInfo.appendChild(el('div', 'muted', 'Pay to UPI ID'));
+  upiInfo.appendChild(el('div', 'upi-id', UPI_ID));
+  upiInfo.appendChild(el('div', 'muted', 'Payment reference & status are assigned when you place the order.'));
+  inner.appendChild(upiInfo);
+
+  cod.addEventListener('click', () => { paymentMethod = 'cod'; cod.classList.add('active'); upi.classList.remove('active'); upiInfo.classList.add('hidden'); });
+  upi.addEventListener('click', () => { paymentMethod = 'upi'; upi.classList.add('active'); cod.classList.remove('active'); upiInfo.classList.remove('hidden'); });
+
+  const place = el('button', 'btn primary wide', 'Place Order');
+  place.addEventListener('click', () => placeOrder());
+  inner.appendChild(place);
+  panel.appendChild(inner);
+  panel.classList.remove('hidden');
+  panel.onclick = (e) => { if (e.target === panel) panel.classList.add('hidden'); };
+}
+
+$('cart-toggle').addEventListener('click', openCart);
+
+async function placeOrder() {
+  const restaurantId = currentRestaurant.restaurant_id;
+  const kotItems = cart.map((c) => ({ menu_item_id: c.menu_item_id, name: c.name, quantity: String(c.quantity), price: String(c.price) }));
+  const orderItems = cart.map((c) => ({ product_id: c.menu_item_id, name: c.name, quantity: String(c.quantity), rate: String(c.price), unit: 'piece' }));
+  try {
+    // Persist the order (payment method + order history).
+    const order = await api('/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customer_id: currentCustomerId(), items: orderItems, business_line: 'restaurant', payment_method: paymentMethod, restaurant_id: restaurantId })
+    });
+    // Also push to the kitchen queue (keeps KOT flow intact).
+    const kot = await api('/restaurants/' + restaurantId + '/kot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: kotItems })
+    });
+    cart = [];
+    tracking = true;
+    renderCartBar();
+    $('cart-panel').classList.add('hidden');
+    $('customer-menu').classList.add('hidden');
+    $('customer-restaurants').classList.add('hidden');
+    startTracker(restaurantId, kot.kot_id, order);
+  } catch (e) { toast(e.message); }
+}
+
+function startTracker(restaurantId, kotId, order) {
+  clearInterval(trackerTimer);
+  const box = $('customer-tracker');
+  box.classList.remove('hidden');
+  const poll = async () => {
+    try {
+      const kot = await api('/restaurants/' + restaurantId + '/kot/' + kotId);
+      renderTracker(box, kot, order);
+      if (kot.status === 'delivered') clearInterval(trackerTimer);
+    } catch (e) {}
+  };
+  poll();
+  trackerTimer = setInterval(poll, 2000);
+}
+
+function renderTracker(box, kot, order) {
+  box.innerHTML = '';
+  box.appendChild(el('h2', null, 'Order status'));
+  box.appendChild(el('div', 'muted', 'Order #' + kot.kot_id.slice(0, 8)));
+  if (order) {
+    const pay = el('div', 'pay-line');
+    pay.appendChild(el('span', 'badge ' + (order.payment_method === 'upi' ? 'open' : 'closed'), order.payment_method === 'upi' ? 'UPI' : 'COD'));
+    pay.appendChild(el('span', 'muted', order.payment_method === 'upi'
+      ? ('UPI ' + UPI_ID + ' · Ref ' + (order.payment_reference || 'pending'))
+      : 'Pay on delivery'));
+    box.appendChild(pay);
+  }
+  const stepper = el('div', 'stepper');
+  const idx = STAGES.indexOf(kot.status);
+  STAGES.forEach((s, i) => {
+    const step = el('div', 'step', STAGE_LABELS[s]);
+    if (i < idx) step.classList.add('done');
+    if (i === idx) step.classList.add('current');
+    stepper.appendChild(step);
+  });
+  box.appendChild(stepper);
+  (kot.items || []).forEach((it) => {
+    const row = el('div', 'card kot row');
+    const info = el('div');
+    info.appendChild(el('div', null, it.name));
+    info.appendChild(el('div', 'muted', it.quantity + ' × ' + inr(it.price)));
+    row.appendChild(info);
+    row.appendChild(el('span', 'price', inr(it.amount)));
+    box.appendChild(row);
+  });
+  const actions = el('div', 'actions');
+  const history = el('button', 'btn outline', 'Order History');
+  history.addEventListener('click', () => { setMode('orders'); });
+  actions.appendChild(history);
+  const newOrder = el('button', 'btn', 'Order again');
+  newOrder.addEventListener('click', () => {
+    clearInterval(trackerTimer);
+    tracking = false;
+    currentRestaurant = null;
+    box.classList.add('hidden');
+    $('customer-restaurants').classList.remove('hidden');
+    loadRestaurants();
+    renderCartBar();
+  });
+  actions.appendChild(newOrder);
+  box.appendChild(actions);
+}
+
+/* ================= ORDER HISTORY ================= */
+
+async function loadOrderHistory() {
+  const box = $('order-history');
+  try {
+    const data = await api('/orders?customer_id=' + encodeURIComponent(currentCustomerId()));
+    box.innerHTML = '';
+    const head = el('div', 'row');
+    head.appendChild(el('h2', null, 'Order History'));
+    const refresh = el('button', 'btn small', 'Refresh');
+    refresh.addEventListener('click', loadOrderHistory);
+    head.appendChild(refresh);
+    box.appendChild(head);
+    if (!data.items.length) box.appendChild(el('p', 'muted', 'No orders yet.'));
+    data.items.forEach((o) => box.appendChild(renderOrderCard(o)));
+  } catch (e) {
+    box.innerHTML = '';
+    box.appendChild(el('p', 'muted', 'Could not load orders: ' + e.message));
+  }
+}
+
+function renderOrderCard(o) {
+  const card = el('div', 'card order-card');
+  const head = el('div', 'card-head');
+  const left = el('div');
+  left.appendChild(el('h3', null, '#' + o.order_id.slice(0, 8)));
+  left.appendChild(el('div', 'muted', new Date(o.created_at * 1000).toLocaleString()));
+  head.appendChild(left);
+  head.appendChild(payBadge(o.payment_method, o.payment_status));
+  card.appendChild(head);
+
+  card.appendChild(el('div', 'badge stage', STAGE_LABELS[o.status] || o.status.toUpperCase()));
+
+  (o.items || []).forEach((it) => {
+    const row = el('div', 'row');
+    const info = el('div');
+    info.appendChild(el('div', null, it.name || it.product_id));
+    info.appendChild(el('div', 'muted', it.quantity + ' × ' + inr(it.rate)));
+    row.appendChild(info);
+    row.appendChild(el('span', null, inr(it.amount)));
+    card.appendChild(row);
+  });
+
+  const foot = el('div', 'row order-total');
+  foot.appendChild(el('span', null, 'Total'));
+  foot.appendChild(el('span', 'price', inr(o.total)));
+  card.appendChild(foot);
+  return card;
+}
+
+function payBadge(method, status) {
+  const label = method === 'upi' ? 'UPI' : (method === 'cod' ? 'COD' : method.toUpperCase());
+  const cls = status === 'success' ? 'open' : (status === 'failed' ? 'closed' : 'unavailable');
+  return el('span', 'badge ' + cls, label + (status !== 'pending' ? ' · ' + status : ''));
+}
+
+function startOrdersPolling() {
+  stopOrdersPolling();
+  ordersTimer = setInterval(() => { if (mode === 'orders') loadOrderHistory(); }, 3000);
+}
+
+function stopOrdersPolling() {
+  if (ordersTimer) clearInterval(ordersTimer);
+  ordersTimer = null;
+}
+
+/* ================= KITCHEN / VENDOR ================= */
+
+async function refreshKitchen() {
+  await loadKitchenRestaurants();
+  if (currentKitchenRestaurant) {
+    await loadKots(currentKitchenRestaurant.restaurant_id);
+    await loadKitchenMenu(currentKitchenRestaurant.restaurant_id);
+  }
+}
+
+async function loadKitchenRestaurants() {
+  const box = $('kitchen-selector');
+  try {
+    const data = await api('/restaurants');
+    box.innerHTML = '';
+    box.appendChild(el('h2', null, 'Kitchen — select restaurant'));
+    const bar = el('div', 'filter-bar');
+    data.items.forEach((r) => {
+      const active = currentKitchenRestaurant && currentKitchenRestaurant.restaurant_id === r.restaurant_id;
+      const chip = el('button', 'chip' + (active ? ' active' : ''), r.name);
+      chip.addEventListener('click', () => { currentKitchenRestaurant = r; refreshKitchen(); });
+      bar.appendChild(chip);
+    });
+    box.appendChild(bar);
+  } catch (e) {
+    box.innerHTML = '';
+    box.appendChild(el('p', 'muted', e.message));
+  }
+}
+
+async function loadKots(restaurantId) {
+  const box = $('kitchen-kots');
+  try {
+    const data = await api('/restaurants/' + restaurantId + '/kot');
+    box.innerHTML = '';
+    box.appendChild(el('h2', null, 'Kitchen Order Queue (KOT)'));
+
+    const toggleBtn = el('button', 'btn ' + (currentKitchenRestaurant.is_open ? 'danger' : 'primary') + ' wide',
+      currentKitchenRestaurant.is_open ? 'Close restaurant' : 'Open restaurant');
+    toggleBtn.addEventListener('click', async () => {
+      try {
+        const updated = await api('/restaurants/' + restaurantId + '/toggle', { method: 'POST' });
+        currentKitchenRestaurant.is_open = updated.is_open;
+        toast(updated.is_open ? 'Restaurant is now open' : 'Restaurant is now closed');
+        refreshKitchen();
+      } catch (e) { toast(e.message); }
+    });
+    box.appendChild(toggleBtn);
+
+    if (!data.items.length) box.appendChild(el('p', 'muted', 'No active orders right now.'));
+    data.items.forEach((kot) => {
+      const card = el('div', 'card kot');
+      const head = el('div', 'card-head');
+      head.appendChild(el('h3', null, '#' + kot.kot_id.slice(0, 8)));
+      head.appendChild(el('span', 'badge open', STAGE_LABELS[kot.status] || kot.status));
+      card.appendChild(head);
+      (kot.items || []).forEach((it) => card.appendChild(el('div', 'muted', it.quantity + ' × ' + it.name)));
+      const next = STAGES[STAGES.indexOf(kot.status) + 1];
+      if (next) {
+        const adv = el('button', 'btn small', 'Advance → ' + STAGE_LABELS[next]);
+        adv.addEventListener('click', async () => {
+          try {
+            await api('/restaurants/' + restaurantId + '/kot/' + kot.kot_id + '/advance', { method: 'POST' });
+            loadKots(restaurantId);
+          } catch (e) { toast(e.message); }
+        });
+        card.appendChild(adv);
+      }
+      box.appendChild(card);
+    });
+  } catch (e) {
+    box.innerHTML = '';
+    box.appendChild(el('p', 'muted', e.message));
+  }
+}
+
+async function loadKitchenMenu(restaurantId) {
+  const box = $('kitchen-menu');
+  try {
+    const menu = await api('/restaurants/' + restaurantId + '/menu');
+    box.innerHTML = '';
+    box.appendChild(el('h2', null, 'Menu availability'));
+    menu.items.forEach((item) => {
+      const row = el('div', 'card row');
+      const info = el('div');
+      info.appendChild(el('div', null, item.name));
+      info.appendChild(el('div', 'muted', inr(item.price)));
+      row.appendChild(info);
+      const btn = el('button', 'btn small ' + (item.is_available ? 'ghost' : 'primary'), item.is_available ? 'Available' : 'Unavailable');
+      btn.addEventListener('click', async () => {
+        try {
+          const updated = await api('/restaurants/' + restaurantId + '/menu/' + item.item_id + '/toggle', { method: 'POST' });
+          toast(updated.is_available ? item.name + ' available' : item.name + ' unavailable');
+          loadKitchenMenu(restaurantId);
+        } catch (e) { toast(e.message); }
+      });
+      row.appendChild(btn);
+      box.appendChild(row);
+    });
+  } catch (e) {
+    box.innerHTML = '';
+    box.appendChild(el('p', 'muted', e.message));
+  }
+}
+
+/* init */
+renderAuthChip();
+setMode('customer');
+
+

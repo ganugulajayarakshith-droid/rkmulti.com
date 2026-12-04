@@ -61,6 +61,8 @@ class User(Base):
     user_id = Column(String(64), primary_key=True)
     username = Column(String(255), nullable=False, unique=True, index=True)
     email = Column(String(255), nullable=True)
+    phone = Column(String(32), nullable=True, index=True)
+    customer_id = Column(String(64), nullable=True, index=True)
     hashed_password = Column(String(255), nullable=True)
     status = Column(String(32), nullable=False, default="active")
     roles = Column(JSON, nullable=False, default=list)
@@ -70,6 +72,8 @@ class User(Base):
             "user_id": self.user_id,
             "username": self.username,
             "email": self.email,
+            "phone": self.phone,
+            "customer_id": self.customer_id,
             "status": self.status,
             "roles": sorted(self.roles or []),
         }
@@ -219,6 +223,10 @@ class Order(Base):
     customer_id = Column(String(64), nullable=False, index=True)
     status = Column(String(32), nullable=False, default="draft")
     business_line = Column(String(32), nullable=True)
+    payment_method = Column(String(32), nullable=False, default="cod")
+    payment_status = Column(String(32), nullable=False, default="pending")
+    payment_reference = Column(String(255), nullable=True)
+    restaurant_id = Column(String(64), nullable=True, index=True)
     created_at = Column(Float, nullable=False, default=0.0)
 
     items = relationship(
@@ -243,8 +251,13 @@ class Order(Base):
             "customer_id": self.customer_id,
             "status": self.status,
             "business_line": self.business_line,
+            "payment_method": self.payment_method,
+            "payment_status": self.payment_status,
+            "payment_reference": self.payment_reference,
+            "restaurant_id": self.restaurant_id,
             "total": str(self.total()),
             "item_count": self.item_count,
+            "created_at": self.created_at,
         }
 
 
@@ -256,6 +269,7 @@ class OrderItem(Base):
     item_id = Column(String(64), primary_key=True)
     order_id = Column(String(64), ForeignKey("orders.order_id"), nullable=False, index=True)
     product_id = Column(String(64), nullable=False)
+    name = Column(String(255), nullable=True)
     quantity = Column(Numeric(20, 4), nullable=False, default=0)
     rate = Column(Numeric(20, 4), nullable=False, default=0)
     unit = Column(String(32), nullable=False, default="piece")
@@ -267,6 +281,7 @@ class OrderItem(Base):
         return {
             "item_id": self.item_id,
             "product_id": self.product_id,
+            "name": self.name,
             "quantity": _dec(self.quantity),
             "rate": _dec(self.rate),
             "amount": _money(self.amount),

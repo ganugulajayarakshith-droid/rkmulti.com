@@ -49,6 +49,8 @@ def _user_to_domain(row: m.User) -> User:
         row.user_id,
         row.username,
         email=row.email,
+        phone=row.phone,
+        customer_id=row.customer_id,
         hashed_password=row.hashed_password,
         status=row.status,
         roles=row.roles or [],
@@ -117,6 +119,7 @@ def _order_to_domain(row: m.Order) -> Order:
             it.rate,
             item_id=it.item_id,
             unit=it.unit,
+            name=it.name,
         )
         for it in row.items
     ]
@@ -126,6 +129,11 @@ def _order_to_domain(row: m.Order) -> Order:
         items=items,
         status=row.status,
         business_line=row.business_line,
+        payment_method=row.payment_method or "cod",
+        payment_status=row.payment_status or "pending",
+        payment_reference=row.payment_reference,
+        restaurant_id=row.restaurant_id,
+        created_at=row.created_at,
     )
 
 
@@ -212,6 +220,8 @@ class UserRepository:
                 user_id=user.user_id,
                 username=user.username,
                 email=user.email,
+                phone=user.phone,
+                customer_id=user.customer_id,
                 hashed_password=user.hashed_password,
                 status=user.status,
                 roles=list(user.roles),
@@ -226,6 +236,14 @@ class UserRepository:
 
     def find_by_username(self, username: str) -> Optional[User]:
         row = self.session.query(m.User).filter(m.User.username == username).first()
+        return _user_to_domain(row) if row else None
+
+    def find_by_email(self, email: str) -> Optional[User]:
+        row = self.session.query(m.User).filter(m.User.email == email).first()
+        return _user_to_domain(row) if row else None
+
+    def find_by_phone(self, phone: str) -> Optional[User]:
+        row = self.session.query(m.User).filter(m.User.phone == phone).first()
         return _user_to_domain(row) if row else None
 
     def all(self) -> List[User]:
@@ -457,6 +475,10 @@ class OrderRepository:
             customer_id=order.customer_id,
             status=order.status,
             business_line=order.business_line,
+            payment_method=order.payment_method,
+            payment_status=order.payment_status,
+            payment_reference=order.payment_reference,
+            restaurant_id=order.restaurant_id,
             created_at=order.created_at,
         )
         row.items = [
@@ -467,6 +489,7 @@ class OrderRepository:
                 rate=it.rate,
                 unit=it.unit,
                 amount=it.amount,
+                name=it.name,
             )
             for it in order.items
         ]
@@ -482,7 +505,7 @@ class OrderRepository:
         query = self.session.query(m.Order)
         if customer_id is not None:
             query = query.filter(m.Order.customer_id == customer_id)
-        return [_order_to_domain(r) for r in query.all()]
+        return [_order_to_domain(r) for r in query.order_by(m.Order.created_at.desc()).all()]
 
     def count(self) -> int:
         return self.session.query(m.Order).count()
@@ -491,6 +514,9 @@ class OrderRepository:
         row = self.session.get(m.Order, order.order_id)
         if row is not None:
             row.status = order.status
+            row.payment_method = order.payment_method
+            row.payment_status = order.payment_status
+            row.payment_reference = order.payment_reference
             self.session.commit()
         return order
 
@@ -611,6 +637,17 @@ class RestaurantRepository:
             for r in self.session.query(m.Restaurant).order_by(m.Restaurant.restaurant_id).all()
         ]
 
+    def update_restaurant(self, restaurant_id: str, **changes: object) -> Optional[Restaurant]:
+        row = self.session.get(m.Restaurant, restaurant_id)
+        if row is None:
+            return None
+        for field, value in changes.items():
+            if hasattr(row, field):
+                setattr(row, field, value)
+        self.session.commit()
+        self.session.refresh(row)
+        return _restaurant_to_domain(row)
+
     # -- menu items ----------------------------------------------------------
     def add_menu_item(self, item: MenuItem) -> MenuItem:
         self.session.add(
@@ -639,6 +676,17 @@ class RestaurantRepository:
             .all()
         )
         return [_menu_item_to_domain(r) for r in rows]
+
+    def update_menu_item(self, item_id: str, **changes: object) -> Optional[MenuItem]:
+        row = self.session.get(m.MenuItem, item_id)
+        if row is None:
+            return None
+        for field, value in changes.items():
+            if hasattr(row, field):
+                setattr(row, field, value)
+        self.session.commit()
+        self.session.refresh(row)
+        return _menu_item_to_domain(row)
 
     # -- kitchen orders (KOT) -------------------------------------------------
     def add_kot(self, kot: KitchenOrder) -> KitchenOrder:

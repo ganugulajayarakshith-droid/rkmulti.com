@@ -42,9 +42,9 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query  # noqa: E402
-from fastapi.responses import HTMLResponse  # noqa: E402
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
-from fastapi.responses import FileResponse, JSONResponse, Response  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
@@ -76,12 +76,14 @@ from modules.m13_billing.billing_engine import BillingEngine, BillingSummary  # 
 from modules.m13_billing.invoice_item import InvoiceItem  # noqa: E402
 from modules.m65_restaurant.menu_item import MenuItem  # noqa: E402
 from modules.m65_restaurant.restaurant import Restaurant  # noqa: E402
+from modules.m14_payment.payment_method import PaymentMethod  # noqa: E402
 
 logger = logging.getLogger("commerce_platform.main")
 
 APP_VERSION = "0.1.0"
 SESSION_TTL_SECONDS = 3600
 SETTINGS = get_settings()
+STATIC_DIR = os.path.join(_HERE, "static")
 
 PRIVACY_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -181,6 +183,9 @@ app.include_router(analytics_router, prefix=SETTINGS.api_v1_prefix)
 app.include_router(governance_router, prefix=SETTINGS.api_v1_prefix)
 app.include_router(restaurants_router, prefix=SETTINGS.api_v1_prefix)
 
+# Serve the RK Multi PWA assets (JS/CSS/icons) and the app shell.
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -212,6 +217,31 @@ def _require_bearer(db: Session, authorization: Optional[str]) -> User:
     if user is None:
         raise HTTPException(status_code=404, detail="AUTH-0005: user not found")
     return user
+
+
+def _issue_session(db: Session, user: User) -> Dict[str, Any]:
+    session = UserSession(
+        None,
+        user.user_id,
+        token=uuid.uuid4().hex,
+        expires_at=time.time() + SESSION_TTL_SECONDS,
+    )
+    repos.SessionRepository(db).add(session)
+    access_token = create_access_token(
+        user.user_id,
+        secret=SETTINGS.jwt_secret_key,
+        algorithm=SETTINGS.jwt_algorithm,
+        expires_in_seconds=SETTINGS.jwt_access_token_expire_minutes * 60,
+        extra={"sid": session.session_id, "roles": sorted(user.roles or [])},
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "token": session.token,
+        "session_id": session.session_id,
+        "expires_at": session.expires_at,
+        "user": user.to_dict(),
+    }
 
 
 def _parse_business_line(value: Optional[str]) -> Optional[str]:
@@ -279,8 +309,14 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    username: str
+    username: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
     password: str
+
+
+class QuickLoginRequest(BaseModel):
+    role: str = "customer"
 
 
 class ProductCreateRequest(BaseModel):
@@ -315,6 +351,7 @@ class CartItemRequest(BaseModel):
     quantity: Decimal
     rate: Decimal
     unit: str = "piece"
+    name: Optional[str] = None
 
 
 class OrderPlaceRequest(BaseModel):
@@ -322,9 +359,15 @@ class OrderPlaceRequest(BaseModel):
     cart_id: Optional[str] = None
     items: Optional[List[CartItemRequest]] = None
     business_line: Optional[str] = None
+    payment_method: str = "cod"
+    restaurant_id: Optional[str] = None
 
 
 class OrderStatusRequest(BaseModel):
+    status: str
+
+
+class PaymentStatusRequest(BaseModel):
     status: str
 
 
@@ -363,6 +406,8 @@ def _seed(db: Session) -> None:
                 "usr_demo",
                 "demo",
                 email="demo@commerce.local",
+                phone="9000000000",
+                customer_id="cust_demo",
                 hashed_password=_hash_password("demo123"),
                 roles=["customer"],
             )
@@ -386,6 +431,19 @@ def _seed(db: Session) -> None:
             Product("prd_water_can", "RO Water Can (20L)", category_id="water", unit="can", sku="WAT-CAN-020", business_line="ro_water"),
         ]:
             product_repo.add(product)
+
+    # Vendor/kitchen demo login (idempotent — independent of customer seed).
+    if user_repo.find_by_username("kitchen") is None:
+        user_repo.add(
+            User(
+                "usr_kitchen",
+                "kitchen",
+                email="kitchen@commerce.local",
+                phone="9000000001",
+                hashed_password=_hash_password("kitchen123"),
+                roles=["vendor", "kitchen"],
+            )
+        )
 
     _seed_restaurants(db)
 
@@ -447,54 +505,26 @@ def health() -> Dict[str, Any]:
     }
 
 
-@app.get("/")
-def root():
-    index_path = os.path.join(_HERE, "index.html")
-    if os.path.exists(index_path):
-        return FileResponse(index_path, media_type="text/html")
-    return {
-        "service": "AI Personal Commerce Platform",
-        "version": APP_VERSION,
-        "health": "/health",
-        "docs": "/docs",
-        "openapi": "/openapi.json",
-    }
+@app.get("/", include_in_schema=False)
+def root() -> FileResponse:
+    """Serve the mobile-first RK Multi customer + kitchen PWA."""
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 
-@app.get("/manifest.json")
-def manifest() -> JSONResponse:
-    svg_icon = (
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'>"
-        "<rect width='192' height='192' rx='36' fill='#0f766e'/>"
-        "<text x='96' y='115' font-size='72' font-family='Arial' font-weight='bold' "
-        "fill='white' text-anchor='middle'>RK</text></svg>"
-    )
-    icon_url = "data:image/svg+xml," + urllib.parse.quote(svg_icon)
-    return JSONResponse(
-        {
-            "name": "RK Multi",
-            "short_name": "RK Multi",
-            "start_url": "/",
-            "scope": "/",
-            "display": "standalone",
-            "background_color": "#ffffff",
-            "theme_color": "#0f766e",
-            "icons": [
-                {"src": icon_url, "sizes": "192x192", "type": "image/svg+xml", "purpose": "any"},
-                {"src": icon_url, "sizes": "512x512", "type": "image/svg+xml", "purpose": "any"},
-            ],
-        }
-    )
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def webmanifest() -> FileResponse:
+    return FileResponse(os.path.join(STATIC_DIR, "manifest.webmanifest"), media_type="application/manifest+json")
 
 
-@app.get("/sw.js")
-def service_worker() -> Response:
-    js = """
-    self.addEventListener('install', event => { self.skipWaiting(); });
-    self.addEventListener('activate', event => { event.waitUntil(self.clients.claim()); });
-    self.addEventListener('fetch', event => { event.respondWith(fetch(event.request)); });
-    """
-    return Response(content=js, media_type="application/javascript")
+@app.get("/sw.js", include_in_schema=False)
+def service_worker() -> FileResponse:
+    return FileResponse(os.path.join(STATIC_DIR, "sw.js"), media_type="application/javascript")
+
+
+@app.get("/manifest.json", include_in_schema=False)
+def manifest_json() -> FileResponse:
+    """Legacy alias for the PWA manifest (Play Store / older clients)."""
+    return FileResponse(os.path.join(STATIC_DIR, "manifest.webmanifest"), media_type="application/manifest+json")
 
 
 # ---------------------------------------------------------------------------
@@ -505,49 +535,58 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)) -> Dict[str, A
     user_repo = repos.UserRepository(db)
     if user_repo.find_by_username(req.username) is not None:
         raise HTTPException(status_code=409, detail="AUTH-0002: username already exists")
+    user_id = f"usr_{uuid.uuid4().hex[:8]}"
+    customer_id = f"cust_{uuid.uuid4().hex[:8]}"
     user = User(
-        f"usr_{uuid.uuid4().hex[:8]}",
+        user_id,
         req.username,
         email=req.email,
+        phone=req.phone,
+        customer_id=customer_id,
         hashed_password=_hash_password(req.password),
         roles=["customer"],
     )
     user_repo.add(user)
-    customer = Customer(None, req.name or req.username, phone=req.phone, email=req.email)
+    customer = Customer(customer_id, req.name or req.username, phone=req.phone, email=req.email)
     repos.CustomerRepository(db).add(customer)
     return {"user": user.to_dict(), "customer": customer.to_dict()}
 
 
 @router.post("/auth/login")
 def login(req: LoginRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    user = repos.UserRepository(db).find_by_username(req.username)
+    repo = repos.UserRepository(db)
+    user = None
+    if req.username:
+        user = repo.find_by_username(req.username)
+    elif req.email:
+        user = repo.find_by_email(req.email)
+    elif req.phone:
+        user = repo.find_by_phone(req.phone)
+    else:
+        raise HTTPException(status_code=401, detail="AUTH-0008: provide username, email, or phone")
+
     if user is None or user.hashed_password != _hash_password(req.password):
         raise HTTPException(status_code=401, detail="AUTH-0003: invalid username or password")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="AUTH-0004: user is not active")
 
-    session = UserSession(
-        None,
-        user.user_id,
-        token=uuid.uuid4().hex,
-        expires_at=time.time() + SESSION_TTL_SECONDS,
-    )
-    repos.SessionRepository(db).add(session)
-    access_token = create_access_token(
-        user.user_id,
-        secret=SETTINGS.jwt_secret_key,
-        algorithm=SETTINGS.jwt_algorithm,
-        expires_in_seconds=SETTINGS.jwt_access_token_expire_minutes * 60,
-        extra={"sid": session.session_id, "roles": sorted(user.roles or [])},
-    )
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "token": session.token,
-        "session_id": session.session_id,
-        "expires_at": session.expires_at,
-        "user": user.to_dict(),
-    }
+    return _issue_session(db, user)
+
+
+@router.post("/auth/quick-login")
+def quick_login(req: QuickLoginRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    role = (req.role or "customer").strip().lower()
+    if role in {"vendor", "kitchen"}:
+        username = "kitchen"
+    elif role == "customer":
+        username = "demo"
+    else:
+        raise HTTPException(status_code=400, detail="AUTH-0009: role must be customer, vendor, or kitchen")
+
+    user = repos.UserRepository(db).find_by_username(username)
+    if user is None:
+        raise HTTPException(status_code=404, detail="AUTH-0005: user not found (demo user missing)")
+    return _issue_session(db, user)
 
 
 @router.post("/auth/logout")
@@ -694,10 +733,20 @@ def place_order(req: OrderPlaceRequest, db: Session = Depends(get_db)) -> Dict[s
             raise HTTPException(status_code=404, detail=f"CART-0001: unknown cart {req.cart_id!r}")
         items = [OrderItem(i.product_id, i.quantity, i.rate, unit=i.unit) for i in cart.items]
     else:
-        items = [OrderItem(i.product_id, i.quantity, i.rate, unit=i.unit) for i in (req.items or [])]
+        items = [OrderItem(i.product_id, i.quantity, i.rate, unit=i.unit, name=i.name) for i in (req.items or [])]
 
     if not items:
         raise HTTPException(status_code=400, detail="ORD-0002: order must contain at least one item")
+
+    try:
+        payment_method = PaymentMethod.parse(req.payment_method or "cod").value
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    payment_status = "pending"
+    payment_reference = None
+    if payment_method == PaymentMethod.UPI.value:
+        payment_reference = f"UPI-{uuid.uuid4().hex[:10].upper()}"
 
     try:
         order = Order(
@@ -705,6 +754,10 @@ def place_order(req: OrderPlaceRequest, db: Session = Depends(get_db)) -> Dict[s
             req.customer_id,
             items=items,
             business_line=_parse_business_line(req.business_line),
+            payment_method=payment_method,
+            payment_status=payment_status,
+            payment_reference=payment_reference,
+            restaurant_id=req.restaurant_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -742,6 +795,20 @@ def update_order_status(order_id: str, req: OrderStatusRequest, db: Session = De
         order.set_status(req.status)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    repo.save(order)
+    return _order_dict(order)
+
+
+@router.patch("/orders/{order_id}/payment")
+def update_payment_status(order_id: str, req: PaymentStatusRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    repo = repos.OrderRepository(db)
+    order = repo.get(order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail=f"ORD-0003: unknown order {order_id!r}")
+    status = req.status.strip().lower()
+    if status not in {"pending", "success", "failed"}:
+        raise HTTPException(status_code=400, detail=f"PAY-0002: invalid payment status {req.status!r}")
+    order.payment_status = status
     repo.save(order)
     return _order_dict(order)
 

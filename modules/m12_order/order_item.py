@@ -19,7 +19,16 @@ from typing import Any, Dict, Optional
 
 
 class OrderItem:
-    def __init__(self, product_id: str, quantity: object, rate: object, *, item_id: Optional[str] = None, unit: str = "piece") -> None:
+    def __init__(
+        self,
+        product_id: str,
+        quantity: object,
+        rate: object,
+        *,
+        item_id: Optional[str] = None,
+        unit: str = "piece",
+        name: Optional[str] = None,
+    ) -> None:
         if not product_id.strip():
             raise ValueError("OI-0001: product_id cannot be empty")
         qty = Decimal(str(quantity))
@@ -31,12 +40,14 @@ class OrderItem:
         self.quantity = qty
         self.rate = price
         self.unit = unit
+        self.name = name.strip() if name else None
         self.amount = (qty * price).quantize(Decimal("0.01"))
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "item_id": self.item_id,
             "product_id": self.product_id,
+            "name": self.name,
             "quantity": str(self.quantity),
             "rate": str(self.rate),
             "amount": str(self.amount),

@@ -103,6 +103,30 @@ def list_kots(restaurant_id: str, db: Session = Depends(get_db)) -> Dict[str, An
     return {"items": result, "count": len(result)}
 
 
+@router.get("/restaurants/{restaurant_id}/kot/{kot_id}")
+def get_kot(restaurant_id: str, kot_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    try:
+        return _service(db).get_kot(restaurant_id, kot_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/restaurants/{restaurant_id}/toggle")
+def toggle_restaurant(restaurant_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    try:
+        return _service(db).toggle_restaurant(restaurant_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/restaurants/{restaurant_id}/menu/{item_id}/toggle")
+def toggle_menu_item(restaurant_id: str, item_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    try:
+        return _service(db).toggle_menu_item(restaurant_id, item_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @router.post("/restaurants/{restaurant_id}/kot/{kot_id}/advance")
 def advance_kot(restaurant_id: str, kot_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
     try:

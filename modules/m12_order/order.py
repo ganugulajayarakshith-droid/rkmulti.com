@@ -31,6 +31,11 @@ class Order:
         items: Optional[List[OrderItem]] = None,
         status: str = "draft",
         business_line: Optional[str] = None,
+        payment_method: str = "cod",
+        payment_status: str = "pending",
+        payment_reference: Optional[str] = None,
+        restaurant_id: Optional[str] = None,
+        created_at: Optional[float] = None,
     ) -> None:
         if not customer_id.strip():
             raise ValueError("ORD-0001: customer_id cannot be empty")
@@ -38,10 +43,14 @@ class Order:
         self.customer_id = customer_id.strip()
         self.status = OrderStatus.parse(status).value
         self.business_line = business_line
+        self.payment_method = payment_method.strip().lower()
+        self.payment_status = payment_status.strip().lower()
+        self.payment_reference = payment_reference
+        self.restaurant_id = restaurant_id.strip() if restaurant_id else None
         self.items: List[OrderItem] = []
         for item in items or []:
             self.add_item(item)
-        self.created_at = time.time()
+        self.created_at = created_at if created_at is not None else time.time()
 
     def add_item(self, item: OrderItem) -> None:
         self.items.append(item)
@@ -62,6 +71,11 @@ class Order:
             "customer_id": self.customer_id,
             "status": self.status,
             "business_line": self.business_line,
+            "payment_method": self.payment_method,
+            "payment_status": self.payment_status,
+            "payment_reference": self.payment_reference,
+            "restaurant_id": self.restaurant_id,
             "total": str(self.total()),
             "item_count": self.item_count,
+            "created_at": self.created_at,
         }

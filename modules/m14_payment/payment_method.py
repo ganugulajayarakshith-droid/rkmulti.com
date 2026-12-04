@@ -19,6 +19,7 @@ from typing import List, Optional
 
 class PaymentMethod(str, Enum):
     CASH = "cash"
+    COD = "cod"
     UPI = "upi"
     CARD = "card"
     BANK_TRANSFER = "bank_transfer"

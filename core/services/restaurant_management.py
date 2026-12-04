@@ -54,6 +54,13 @@ class RestaurantManagementService:
             raise NotFoundError(f"RST-0004: unknown restaurant {restaurant_id!r}")
         return restaurant.to_dict()
 
+    def toggle_restaurant(self, restaurant_id: str) -> Dict[str, Any]:
+        restaurant = self.repo.get_restaurant(restaurant_id)
+        if restaurant is None:
+            raise NotFoundError(f"RST-0004: unknown restaurant {restaurant_id!r}")
+        updated = self.repo.update_restaurant(restaurant_id, is_open=not restaurant.is_open)
+        return updated.to_dict()
+
     # -- menu ----------------------------------------------------------------
     def add_menu_item(
         self,
@@ -78,6 +85,14 @@ class RestaurantManagementService:
         self._require_restaurant(restaurant_id)
         return [i.to_dict() for i in self.repo.list_menu_items(restaurant_id)]
 
+    def toggle_menu_item(self, restaurant_id: str, item_id: str) -> Dict[str, Any]:
+        self._require_restaurant(restaurant_id)
+        item = self.repo.get_menu_item(item_id)
+        if item is None or item.restaurant_id != restaurant_id:
+            raise NotFoundError(f"MEN-0005: unknown menu item {item_id!r}")
+        updated = self.repo.update_menu_item(item_id, is_available=not item.is_available)
+        return updated.to_dict()
+
     # -- kitchen order queue (KOT) -------------------------------------------
     def create_kot(
         self, restaurant_id: str, items: List[object], *, kot_id: Optional[str] = None
@@ -101,6 +116,13 @@ class RestaurantManagementService:
             raise ConflictError("KOT-0004: cannot advance beyond delivered")
         kot.advance()
         self.repo.save_kot(kot)
+        return kot.to_dict()
+
+    def get_kot(self, restaurant_id: str, kot_id: str) -> Dict[str, Any]:
+        self._require_restaurant(restaurant_id)
+        kot = self.repo.get_kot(kot_id)
+        if kot is None or kot.restaurant_id != restaurant_id:
+            raise NotFoundError(f"KOT-0003: unknown kot {kot_id!r}")
         return kot.to_dict()
 
     # -- helpers -------------------------------------------------------------
