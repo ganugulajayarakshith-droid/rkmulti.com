@@ -64,13 +64,40 @@
   </footer>
 
   <div id="toast" class="toast hidden"></div>
+  <div id="update-bar" class="update-bar hidden"></div>
 
   <script>
-    if ('serviceWorker' in navigator) {
+    (function () {
+      if (!('serviceWorker' in navigator)) return;
+
+      function showUpdateBar() {
+        const bar = document.getElementById('update-bar');
+        if (!bar) return;
+        bar.innerHTML = '';
+        const span = document.createElement('span');
+        span.textContent = 'App update available';
+        const btn = document.createElement('button');
+        btn.className = 'btn small';
+        btn.textContent = 'Reload';
+        btn.addEventListener('click', function () { location.reload(); });
+        bar.appendChild(span);
+        bar.appendChild(btn);
+        bar.classList.remove('hidden');
+      }
+
       window.addEventListener('load', function () {
-        navigator.serviceWorker.register('/sw.js').catch(function () {});
+        navigator.serviceWorker.register('/sw.js').then(function (reg) {
+          if (reg.waiting) showUpdateBar();
+          reg.addEventListener('updatefound', function () {
+            const worker = reg.installing;
+            if (!worker) return;
+            worker.addEventListener('statechange', function () {
+              if (worker.state === 'installed' && navigator.serviceWorker.controller) showUpdateBar();
+            });
+          });
+        }).catch(function () {});
       });
-    }
+    })();
   </script>
   <script src="/static/app.js" defer></script>
 </body>

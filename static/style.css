@@ -148,6 +148,13 @@ h2 { font-size: 17px; margin: 4px 0 12px; }
   max-width: 90%; text-align: center;
 }
 
+.update-bar {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 60;
+  background: var(--ink); color: #fff; padding: 10px 14px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px;
+}
+.update-bar .btn { padding: 6px 12px; background: var(--brand); }
+
 /* Auth + payment + order history */
 .auth-form { display: grid; gap: 10px; margin: 12px 0; }
 .input {

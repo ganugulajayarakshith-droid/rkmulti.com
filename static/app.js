@@ -79,6 +79,16 @@ function setLoading(box, text) {
   box.appendChild(el('p', 'muted loading', text || 'Loading…'));
 }
 
+function errorBox(box, message, retry) {
+  box.innerHTML = '';
+  box.appendChild(el('p', 'muted', message));
+  if (retry) {
+    const btn = el('button', 'btn small', 'Retry');
+    btn.addEventListener('click', retry);
+    box.appendChild(btn);
+  }
+}
+
 function vegBadge(isVeg) {
   return el('span', 'badge ' + (isVeg ? 'veg' : 'nonveg'), isVeg ? 'VEG' : 'NON-VEG');
 }
@@ -107,6 +117,7 @@ document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click',
 
 function renderAuthChip() {
   const chip = $('auth-chip');
+  if (!chip) return;
   if (isLoggedIn()) {
     const user = session.user;
     const roleLabel = (hasRole('vendor') || hasRole('kitchen')) ? 'Kitchen' : 'Customer';
@@ -118,9 +129,12 @@ function renderAuthChip() {
   }
 }
 
-$('auth-chip').addEventListener('click', () => {
-  if (isLoggedIn()) doLogout(); else openAuthPanel();
-});
+const authChip = $('auth-chip');
+if (authChip) {
+  authChip.addEventListener('click', () => {
+    if (isLoggedIn()) doLogout(); else openAuthPanel();
+  });
+}
 
 function openAuthPanel() {
   const panel = $('auth-panel');
@@ -215,8 +229,9 @@ async function loadRestaurants() {
     box.innerHTML = '';
     box.appendChild(el('h2', null, 'Restaurants'));
     const grid = el('div', 'grid');
-    if (!data.items.length) grid.appendChild(el('p', 'muted', 'No restaurants yet — check back soon.'));
-    data.items.forEach((r) => {
+    const items = data.items || [];
+    if (!items.length) grid.appendChild(el('p', 'muted', 'No restaurants yet — check back soon.'));
+    items.forEach((r) => {
       const card = el('div', 'card');
       const head = el('div', 'card-head');
       head.appendChild(el('h3', null, r.name));
@@ -229,8 +244,7 @@ async function loadRestaurants() {
     });
     box.appendChild(grid);
   } catch (e) {
-    box.innerHTML = '';
-    box.appendChild(el('p', 'muted', 'Could not load restaurants: ' + e.message));
+    errorBox(box, 'Could not load restaurants: ' + e.message, loadRestaurants);
   }
 }
 
@@ -255,9 +269,10 @@ async function loadMenu(restaurantId) {
     });
     box.appendChild(bar);
 
-    const items = menu.items.filter((i) => vegFilter === 'all' || (vegFilter === 'veg' ? i.is_veg : !i.is_veg));
+    const menuItems = menu.items || [];
+    const items = menuItems.filter((i) => vegFilter === 'all' || (vegFilter === 'veg' ? i.is_veg : !i.is_veg));
     const grid = el('div', 'grid');
-    if (!menu.items.length) grid.appendChild(el('p', 'muted', 'This restaurant has no menu items yet.'));
+    if (!menuItems.length) grid.appendChild(el('p', 'muted', 'This restaurant has no menu items yet.'));
     else if (!items.length) grid.appendChild(el('p', 'muted', 'No ' + (vegFilter === 'veg' ? 'veg' : 'non-veg') + ' items in this category.'));
     items.forEach((item) => {
       const card = el('div', 'card menu-item');
@@ -277,8 +292,7 @@ async function loadMenu(restaurantId) {
     });
     box.appendChild(grid);
   } catch (e) {
-    box.innerHTML = '';
-    box.appendChild(el('p', 'muted', 'Could not load menu: ' + e.message));
+    errorBox(box, 'Could not load menu: ' + e.message, () => loadMenu(restaurantId));
   }
 }
 
@@ -348,7 +362,8 @@ function openCart() {
   panel.onclick = (e) => { if (e.target === panel) panel.classList.add('hidden'); };
 }
 
-$('cart-toggle').addEventListener('click', openCart);
+const cartToggle = $('cart-toggle');
+if (cartToggle) cartToggle.addEventListener('click', openCart);
 
 async function placeOrder() {
   const restaurantId = currentRestaurant.restaurant_id;
@@ -454,11 +469,11 @@ async function loadOrderHistory() {
     refresh.addEventListener('click', loadOrderHistory);
     head.appendChild(refresh);
     box.appendChild(head);
-    if (!data.items.length) box.appendChild(el('p', 'muted', 'No orders yet.'));
-    data.items.forEach((o) => box.appendChild(renderOrderCard(o)));
+    const items = data.items || [];
+    if (!items.length) box.appendChild(el('p', 'muted', 'No orders yet.'));
+    items.forEach((o) => box.appendChild(renderOrderCard(o)));
   } catch (e) {
-    box.innerHTML = '';
-    box.appendChild(el('p', 'muted', 'Could not load orders: ' + e.message));
+    errorBox(box, 'Could not load orders: ' + e.message, loadOrderHistory);
   }
 }
 
@@ -525,7 +540,7 @@ async function loadKitchenRestaurants() {
     box.innerHTML = '';
     box.appendChild(el('h2', null, 'Kitchen — select restaurant'));
     const bar = el('div', 'filter-bar');
-    data.items.forEach((r) => {
+    (data.items || []).forEach((r) => {
       const active = currentKitchenRestaurant && currentKitchenRestaurant.restaurant_id === r.restaurant_id;
       const chip = el('button', 'chip' + (active ? ' active' : ''), r.name);
       chip.addEventListener('click', () => { currentKitchenRestaurant = r; refreshKitchen(); });
@@ -533,8 +548,7 @@ async function loadKitchenRestaurants() {
     });
     box.appendChild(bar);
   } catch (e) {
-    box.innerHTML = '';
-    box.appendChild(el('p', 'muted', e.message));
+    errorBox(box, 'Could not load restaurants: ' + e.message, loadKitchenRestaurants);
   }
 }
 
@@ -558,8 +572,9 @@ async function loadKots(restaurantId) {
     });
     box.appendChild(toggleBtn);
 
-    if (!data.items.length) box.appendChild(el('p', 'muted', 'No active orders right now.'));
-    data.items.forEach((kot) => {
+    const kots = data.items || [];
+    if (!kots.length) box.appendChild(el('p', 'muted', 'No active orders right now.'));
+    kots.forEach((kot) => {
       const card = el('div', 'card kot');
       const head = el('div', 'card-head');
       head.appendChild(el('h3', null, '#' + kot.kot_id.slice(0, 8)));
@@ -581,8 +596,7 @@ async function loadKots(restaurantId) {
       box.appendChild(card);
     });
   } catch (e) {
-    box.innerHTML = '';
-    box.appendChild(el('p', 'muted', e.message));
+    errorBox(box, 'Could not load kitchen queue: ' + e.message, () => loadKots(restaurantId));
   }
 }
 
@@ -593,8 +607,9 @@ async function loadKitchenMenu(restaurantId) {
     const menu = await api('/restaurants/' + restaurantId + '/menu');
     box.innerHTML = '';
     box.appendChild(el('h2', null, 'Menu availability'));
-    if (!menu.items.length) box.appendChild(el('p', 'muted', 'No menu items yet.'));
-    menu.items.forEach((item) => {
+    const menuItems = menu.items || [];
+    if (!menuItems.length) box.appendChild(el('p', 'muted', 'No menu items yet.'));
+    menuItems.forEach((item) => {
       const row = el('div', 'card row');
       const info = el('div');
       info.appendChild(el('div', null, item.name));
@@ -612,8 +627,7 @@ async function loadKitchenMenu(restaurantId) {
       box.appendChild(row);
     });
   } catch (e) {
-    box.innerHTML = '';
-    box.appendChild(el('p', 'muted', e.message));
+    errorBox(box, 'Could not load menu: ' + e.message, () => loadKitchenMenu(restaurantId));
   }
 }
 
