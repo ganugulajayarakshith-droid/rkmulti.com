@@ -230,7 +230,12 @@ async function loadRestaurants() {
     box.appendChild(el('h2', null, 'Restaurants'));
     const grid = el('div', 'grid');
     const items = data.items || [];
-    if (!items.length) grid.appendChild(el('p', 'muted', 'No restaurants yet — check back soon.'));
+    if (!items.length) {
+      grid.appendChild(el('p', 'muted', 'No restaurants yet — check back soon.'));
+      const refresh = el('button', 'btn small', 'Refresh');
+      refresh.addEventListener('click', loadRestaurants);
+      grid.appendChild(refresh);
+    }
     items.forEach((r) => {
       const card = el('div', 'card');
       const head = el('div', 'card-head');

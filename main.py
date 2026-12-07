@@ -186,7 +186,7 @@ async def lifespan(app: FastAPI):
         _seed(session)
         logger.info("database schema initialized and demo data seeded")
     except Exception as exc:  # noqa: BLE001 - don't crash boot on bad creds
-        logger.warning("database initialization skipped: %s", exc)
+        logger.exception("database initialization skipped: %s", exc)
     finally:
         if session is not None:
             session.close()
@@ -438,9 +438,24 @@ class BillCreateRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Seed data (idempotent — each block seeds itself exactly once)
 # ---------------------------------------------------------------------------
-def _seed(db: Session) -> None:
+def _seed(db: Session) -> Dict[str, Any]:
+    """Idempotently seed demo users, catalog, and restaurants.
+
+    Every record is checked before insert so re-running (on startup or via
+    ``/seed``) against a fresh or already-populated database never raises or
+    duplicates rows. Returns a summary of what was created in this call.
+    """
+    summary: Dict[str, Any] = {
+        "users": 0,
+        "customers": 0,
+        "products": 0,
+        "restaurants": 0,
+        "menu_items": 0,
+    }
+
     user_repo = repos.UserRepository(db)
-    if user_repo.count() == 0:
+
+    if user_repo.find_by_username("demo") is None:
         user_repo.add(
             User(
                 "usr_demo",
@@ -452,8 +467,11 @@ def _seed(db: Session) -> None:
                 roles=["customer"],
             )
         )
+        summary["users"] += 1
 
-        repos.CustomerRepository(db).add(
+    customer_repo = repos.CustomerRepository(db)
+    if customer_repo.get("cust_demo") is None:
+        customer_repo.add(
             Customer(
                 "cust_demo",
                 "Demo Customer",
@@ -461,16 +479,7 @@ def _seed(db: Session) -> None:
                 email="demo@commerce.local",
             )
         )
-
-        product_repo = repos.ProductRepository(db)
-        for product in [
-            Product("prd_veg_tomato", "Tomato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-TOM-001", business_line="veg"),
-            Product("prd_veg_potato", "Potato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-POT-002", business_line="veg"),
-            Product("prd_fruit_apple", "Apple", category_id="fruits", unit="kg", sku="FRT-APL-001", business_line="fruits"),
-            Product("prd_kirana_rice", "Basmati Rice", category_id="kirana", unit="kg", sku="KIR-RIC-001", business_line="kirana"),
-            Product("prd_water_can", "RO Water Can (20L)", category_id="water", unit="can", sku="WAT-CAN-020", business_line="ro_water"),
-        ]:
-            product_repo.add(product)
+        summary["customers"] += 1
 
     # Vendor/kitchen demo login (idempotent — independent of customer seed).
     if user_repo.find_by_username("kitchen") is None:
@@ -484,15 +493,30 @@ def _seed(db: Session) -> None:
                 roles=["vendor", "kitchen"],
             )
         )
+        summary["users"] += 1
 
-    _seed_restaurants(db)
+    product_repo = repos.ProductRepository(db)
+    products = [
+        Product("prd_veg_tomato", "Tomato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-TOM-001", business_line="veg"),
+        Product("prd_veg_potato", "Potato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-POT-002", business_line="veg"),
+        Product("prd_fruit_apple", "Apple", category_id="fruits", unit="kg", sku="FRT-APL-001", business_line="fruits"),
+        Product("prd_kirana_rice", "Basmati Rice", category_id="kirana", unit="kg", sku="KIR-RIC-001", business_line="kirana"),
+        Product("prd_water_can", "RO Water Can (20L)", category_id="water", unit="can", sku="WAT-CAN-020", business_line="ro_water"),
+    ]
+    for product in products:
+        if product_repo.get(product.product_id) is None:
+            product_repo.add(product)
+            summary["products"] += 1
+
+    _seed_restaurants(db, summary)
+    return summary
 
 
-def _seed_restaurants(db: Session) -> None:
-    """Seed two demo restaurants with menus (idempotent)."""
+def _seed_restaurants(db: Session, summary: Optional[Dict[str, Any]] = None) -> None:
+    """Seed two demo restaurants with menus (idempotent per record)."""
+    if summary is None:
+        summary = {}
     restaurant_repo = repos.RestaurantRepository(db)
-    if restaurant_repo.list_restaurants():
-        return
 
     restaurants = [
         (
@@ -520,11 +544,15 @@ def _seed_restaurants(db: Session) -> None:
     ]
 
     for restaurant, menu in restaurants:
-        restaurant_repo.add_restaurant(restaurant)
+        if restaurant_repo.get_restaurant(restaurant.restaurant_id) is None:
+            restaurant_repo.add_restaurant(restaurant)
+            summary["restaurants"] = summary.get("restaurants", 0) + 1
         for item_id, name, price, category, is_veg in menu:
-            restaurant_repo.add_menu_item(
-                MenuItem(item_id, restaurant.restaurant_id, name, price, category=category, is_veg=is_veg)
-            )
+            if restaurant_repo.get_menu_item(item_id) is None:
+                restaurant_repo.add_menu_item(
+                    MenuItem(item_id, restaurant.restaurant_id, name, price, category=category, is_veg=is_veg)
+                )
+                summary["menu_items"] = summary.get("menu_items", 0) + 1
 
 
 # ---------------------------------------------------------------------------
@@ -538,11 +566,34 @@ def privacy() -> HTMLResponse:
 
 @app.get("/health")
 def health() -> Dict[str, Any]:
-    return {
+    payload: Dict[str, Any] = {
         "status": "ok",
         "service": "commerce_platform",
         "version": APP_VERSION,
     }
+    try:
+        session = get_session_factory()()
+        try:
+            restaurant_repo = repos.RestaurantRepository(session)
+            restaurants = restaurant_repo.list_restaurants()
+            payload["seeded"] = len(restaurants) > 0
+            payload["restaurants"] = len(restaurants)
+            payload["menu_items"] = sum(
+                len(restaurant_repo.list_menu_items(r.restaurant_id)) for r in restaurants
+            )
+        finally:
+            session.close()
+    except Exception as exc:  # noqa: BLE001 - report degraded state, don't 500
+        payload["status"] = "degraded"
+        payload["seeded"] = False
+        payload["error"] = str(exc)
+    return payload
+
+
+@app.get("/seed")
+def seed(db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Idempotently (re)seed demo data. Safe to call repeatedly."""
+    return _seed(db)
 
 
 @app.get("/", include_in_schema=False)
