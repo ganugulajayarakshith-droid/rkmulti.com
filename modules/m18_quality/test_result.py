@@ -18,6 +18,8 @@ from typing import Any, Dict, Optional
 
 
 class TestResult:
+    __test__ = False  # Domain value object, not a pytest test class.
+
     def __init__(self, test_id: str, batch_id: str, parameter: str, value: object, *, minimum: object = None, maximum: object = None) -> None:
         if not test_id.strip():
             raise ValueError("TR-0001: test_id cannot be empty")

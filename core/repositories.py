@@ -197,6 +197,7 @@ def _menu_item_to_domain(row: m.MenuItem) -> MenuItem:
         category=row.category,
         is_veg=row.is_veg,
         is_available=row.is_available,
+        position=row.position,
     )
 
 
@@ -659,6 +660,7 @@ class RestaurantRepository:
                 category=item.category,
                 is_veg=item.is_veg,
                 is_available=item.is_available,
+                position=item.position,
             )
         )
         self.session.commit()
@@ -672,7 +674,7 @@ class RestaurantRepository:
         rows = (
             self.session.query(m.MenuItem)
             .filter(m.MenuItem.restaurant_id == restaurant_id)
-            .order_by(m.MenuItem.item_id)
+            .order_by(m.MenuItem.position, m.MenuItem.item_id)
             .all()
         )
         return [_menu_item_to_domain(r) for r in rows]

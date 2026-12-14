@@ -547,10 +547,18 @@ def _seed_restaurants(db: Session, summary: Optional[Dict[str, Any]] = None) -> 
         if restaurant_repo.get_restaurant(restaurant.restaurant_id) is None:
             restaurant_repo.add_restaurant(restaurant)
             summary["restaurants"] = summary.get("restaurants", 0) + 1
-        for item_id, name, price, category, is_veg in menu:
+        for position, (item_id, name, price, category, is_veg) in enumerate(menu, start=1):
             if restaurant_repo.get_menu_item(item_id) is None:
                 restaurant_repo.add_menu_item(
-                    MenuItem(item_id, restaurant.restaurant_id, name, price, category=category, is_veg=is_veg)
+                    MenuItem(
+                        item_id,
+                        restaurant.restaurant_id,
+                        name,
+                        price,
+                        category=category,
+                        is_veg=is_veg,
+                        position=position,
+                    )
                 )
                 summary["menu_items"] = summary.get("menu_items", 0) + 1
 

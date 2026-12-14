@@ -27,6 +27,7 @@ class MenuItem:
         category: Optional[str] = None,
         is_veg: bool = True,
         is_available: bool = True,
+        position: int = 0,
     ) -> None:
         if not item_id.strip():
             raise ValueError("MEN-0001: item_id cannot be empty")
@@ -44,6 +45,7 @@ class MenuItem:
         self.category = category
         self.is_veg = is_veg
         self.is_available = is_available
+        self.position = position
 
     def to_dict(self) -> Dict[str, Any]:
         return {

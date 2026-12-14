@@ -18,6 +18,16 @@ htmlcov/
 .env.*
 !.env.example
 
+# Android / TLS signing keys & keystores — never commit
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.crt
+*.cer
+
 # Database files
 *.db
 *.sqlite

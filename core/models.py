@@ -706,6 +706,7 @@ class MenuItem(Base):
     category = Column(String(64), nullable=True)
     is_veg = Column(Boolean, nullable=False, default=True)
     is_available = Column(Boolean, nullable=False, default=True)
+    position = Column(Integer, nullable=False, default=0)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
