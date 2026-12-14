@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 
 import main as main_api
 from core import database
+from core import models as m
 
 
 def _session():
@@ -78,6 +79,28 @@ class PaymentApiTests(unittest.TestCase):
         self.assertIn("status", first)
         self.assertIn("created_at", first)
         self.assertEqual(first["items"][0]["name"], "Biryani")
+
+    def test_order_history_tolerates_legacy_status(self) -> None:
+        # Simulate a row written by an older build whose status is no longer a
+        # valid OrderStatus value; listing must not raise (HTTP 500).
+        self.db.add(m.Order(order_id="ord_legacy", customer_id="cust_1", status="new", created_at=1.0))
+        self.db.commit()
+        self.db.add(
+            m.OrderItem(
+                item_id="it_legacy",
+                order_id="ord_legacy",
+                product_id="p1",
+                name="Legacy",
+                quantity=1,
+                rate=10,
+                amount=10,
+            )
+        )
+        self.db.commit()
+
+        result = main_api.list_orders(customer_id="cust_1", db=self.db)
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["items"][0]["status"], "draft")
 
 
 if __name__ == "__main__":

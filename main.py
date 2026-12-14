@@ -439,7 +439,7 @@ class BillCreateRequest(BaseModel):
 # Seed data (idempotent — each block seeds itself exactly once)
 # ---------------------------------------------------------------------------
 def _seed(db: Session) -> Dict[str, Any]:
-    """Idempotently seed demo users, catalog, and restaurants.
+    """Idempotently seed demo users, catalog, restaurants, and order history.
 
     Every record is checked before insert so re-running (on startup or via
     ``/seed``) against a fresh or already-populated database never raises or
@@ -451,6 +451,7 @@ def _seed(db: Session) -> Dict[str, Any]:
         "products": 0,
         "restaurants": 0,
         "menu_items": 0,
+        "orders": 0,
     }
 
     user_repo = repos.UserRepository(db)
@@ -509,6 +510,7 @@ def _seed(db: Session) -> Dict[str, Any]:
             summary["products"] += 1
 
     _seed_restaurants(db, summary)
+    _seed_orders(db, summary)
     return summary
 
 
@@ -561,6 +563,50 @@ def _seed_restaurants(db: Session, summary: Optional[Dict[str, Any]] = None) -> 
                     )
                 )
                 summary["menu_items"] = summary.get("menu_items", 0) + 1
+
+
+def _seed_orders(db: Session, summary: Optional[Dict[str, Any]] = None) -> None:
+    """Seed demo order history for the demo customer (idempotent per record)."""
+    if summary is None:
+        summary = {}
+    order_repo = repos.OrderRepository(db)
+
+    demo_orders = [
+        (
+            "ord_demo_1",
+            "rst_addagutta",
+            [
+                ("mnu_adda_thali", "Veg Thali", "149.00"),
+                ("mnu_adda_dosa", "Masala Dosa", "99.00"),
+            ],
+            "delivered",
+            time.time() - 3600,
+        ),
+        (
+            "ord_demo_2",
+            "rst_tiffins",
+            [
+                ("mnu_tif_dosa", "Ghee Karam Dosa", "119.00"),
+                ("mnu_tif_coffee", "Filter Coffee", "39.00"),
+            ],
+            "confirmed",
+            time.time() - 600,
+        ),
+    ]
+
+    for order_id, restaurant_id, items, status, created_at in demo_orders:
+        if order_repo.get(order_id) is None:
+            order_repo.add(
+                Order(
+                    order_id,
+                    "cust_demo",
+                    items=[OrderItem(product_id, "1", price, name=name) for product_id, name, price in items],
+                    status=status,
+                    restaurant_id=restaurant_id,
+                    created_at=created_at,
+                )
+            )
+            summary["orders"] = summary.get("orders", 0) + 1
 
 
 # ---------------------------------------------------------------------------

@@ -76,6 +76,17 @@ class SeedApiTests(unittest.TestCase):
         self.assertEqual(summary["menu_items"], 12)
         self.assertEqual(len(repo.list_menu_items("rst_addagutta")), 6)
 
+    def test_seed_populates_demo_orders_idempotently(self) -> None:
+        summary = main_api._seed(self.db)
+        self.assertEqual(summary["orders"], 2)
+
+        orders = repos.OrderRepository(self.db).list("cust_demo")
+        self.assertEqual(len(orders), 2)
+        self.assertEqual({o.customer_id for o in orders}, {"cust_demo"})
+
+        second = main_api._seed(self.db)
+        self.assertEqual(second["orders"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

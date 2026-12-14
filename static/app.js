@@ -19,6 +19,7 @@ let vegFilter = 'all';
 let tracking = false;
 let trackerTimer = null;
 let ordersTimer = null;
+let ordersFailures = 0;
 let paymentMethod = 'cod';
 
 // Auth/session state (persisted in localStorage for the demo PWA).
@@ -379,7 +380,7 @@ async function placeOrder() {
     const order = await api('/orders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customer_id: currentCustomerId(), items: orderItems, business_line: 'restaurant', payment_method: paymentMethod, restaurant_id: restaurantId })
+      body: JSON.stringify({ customer_id: currentCustomerId(), items: orderItems, payment_method: paymentMethod, restaurant_id: restaurantId })
     });
     // Also push to the kitchen queue (keeps KOT flow intact).
     const kot = await api('/restaurants/' + restaurantId + '/kot', {
@@ -467,6 +468,7 @@ async function loadOrderHistory() {
   const box = $('order-history');
   try {
     const data = await api('/orders?customer_id=' + encodeURIComponent(currentCustomerId()));
+    ordersFailures = 0;
     box.innerHTML = '';
     const head = el('div', 'row');
     head.appendChild(el('h2', null, 'Order History'));
@@ -478,7 +480,11 @@ async function loadOrderHistory() {
     if (!items.length) box.appendChild(el('p', 'muted', 'No orders yet.'));
     items.forEach((o) => box.appendChild(renderOrderCard(o)));
   } catch (e) {
-    errorBox(box, 'Could not load orders: ' + e.message, loadOrderHistory);
+    ordersFailures += 1;
+    errorBox(box, 'Could not load orders: ' + e.message, () => { ordersFailures = 0; loadOrderHistory(); });
+    // Stop auto-polling after repeated failures so a persistent server error
+    // doesn't turn into an endless console-error / retry loop.
+    if (ordersFailures >= 3) stopOrdersPolling();
   }
 }
 

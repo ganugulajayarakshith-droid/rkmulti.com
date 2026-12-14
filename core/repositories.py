@@ -34,6 +34,7 @@ from modules.m11_cart.cart import Cart
 from modules.m11_cart.cart_item import CartItem
 from modules.m12_order.order import Order
 from modules.m12_order.order_item import OrderItem
+from modules.m12_order.order_status import OrderStatus
 from modules.m13_billing.bill import Bill
 from modules.m13_billing.invoice_item import InvoiceItem
 from modules.m65_restaurant.kitchen_order import KitchenOrder
@@ -122,12 +123,16 @@ def _order_to_domain(row: m.Order) -> Order:
             name=it.name,
         )
         for it in row.items
+        if it.product_id
     ]
+    # Tolerate legacy/unknown statuses (e.g. a value that predates the current
+    # OrderStatus enum) instead of raising and turning the listing into a 500.
+    parsed_status = OrderStatus.from_value(row.status)
     return Order(
         row.order_id,
-        row.customer_id,
+        row.customer_id or "cust_unknown",
         items=items,
-        status=row.status,
+        status=parsed_status.value if parsed_status else "draft",
         business_line=row.business_line,
         payment_method=row.payment_method or "cod",
         payment_status=row.payment_status or "pending",
