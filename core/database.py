@@ -25,9 +25,10 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, inspect, literal, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
+from sqlalchemy.schema import CreateColumn
 
 logger = logging.getLogger("commerce_platform.database")
 
@@ -179,11 +180,78 @@ def _ensure_models_imported() -> None:
     from core import models  # noqa: F401  (side effect: register tables)
 
 
+def _render_add_column(dialect: Any, table_name: str, column: Any) -> str:
+    """Render an idempotent ``ALTER TABLE ... ADD COLUMN ...`` statement.
+
+    ``CreateColumn`` renders name + type + ``NOT NULL`` (and any server default)
+    but not Python-side defaults. For a ``NOT NULL`` column added to a table that
+    already has rows we must supply a ``DEFAULT`` so existing rows are backfilled
+    instead of failing with "column contains null values". If no scalar default is
+    available we add the column as nullable as a safe fallback.
+    """
+    spec = str(CreateColumn(column).compile(dialect=dialect))
+
+    if not column.nullable and column.server_default is None:
+        default = column.default
+        if default is not None and getattr(default, "is_scalar", False):
+            default_sql = literal(default.arg, column.type).compile(
+                dialect=dialect, compile_kwargs={"literal_binds": True}
+            )
+            spec += " DEFAULT " + str(default_sql)
+        else:
+            spec = spec.replace(" NOT NULL", "")
+
+    return f"ALTER TABLE {table_name} ADD COLUMN {spec}"
+
+
+def _reconcile_columns(engine: Engine) -> List[str]:
+    """Add model columns missing from existing tables (idempotent).
+
+    ``create_all`` only creates missing tables; it never alters tables that
+    already exist (e.g. an ``orders`` table deployed before ``payment_method`` /
+    ``payment_status`` / ``restaurant_id`` were introduced). Without this,
+    selecting those columns on Railway PostgreSQL raises ``ProgrammingError``
+    (SQLAlchemy error f405). This walks every registered table and emits
+    ``ALTER TABLE ... ADD COLUMN`` for each missing column, for both PostgreSQL
+    and SQLite, returning the ``"table.column"`` identifiers that were added.
+    """
+    _ensure_models_imported()
+    inspector = inspect(engine)
+    dialect = engine.dialect
+    added: List[str] = []
+
+    conn = engine.connect()
+    try:
+        for table in Base.metadata.sorted_tables:
+            try:
+                existing = {col["name"] for col in inspector.get_columns(table.name)}
+            except Exception:  # noqa: BLE001 - table doesn't exist yet; create_all adds it
+                continue
+
+            for column in table.columns:
+                if column.name in existing or column.primary_key:
+                    continue
+                ddl = _render_add_column(dialect, table.name, column)
+                try:
+                    conn.execute(text(ddl))
+                    conn.commit()
+                    added.append(f"{table.name}.{column.name}")
+                    logger.info("added missing column %s.%s", table.name, column.name)
+                except Exception as exc:  # noqa: BLE001 - best effort per column
+                    conn.rollback()
+                    logger.warning("could not add column %s.%s: %s", table.name, column.name, exc)
+    finally:
+        conn.close()
+
+    return added
+
+
 def init_db(*, engine: Optional[Engine] = None) -> Engine:
-    """Create all registered tables and return the engine used."""
+    """Create all registered tables (and add missing columns) and return the engine."""
     _ensure_models_imported()
     target = engine or get_engine()
     Base.metadata.create_all(bind=target)
+    _reconcile_columns(target)
     return target
 
 
@@ -194,21 +262,34 @@ def table_names(*, engine: Optional[Engine] = None) -> List[str]:
 
 
 def init_schema(*, engine: Optional[Engine] = None) -> Dict[str, Any]:
-    """Create every table and return a per-table zero-error report.
+    """Create every table, reconcile missing columns, and return a zero-error report.
 
     This is the canonical "confirm schema tables initialize with zero errors"
-    check: it creates the full schema, re-reads the live table list from the
-    database, and reports any table that failed to appear.
+    check: it creates the full schema, adds any columns missing from pre-existing
+    tables, re-reads the live table list from the database, and reports any table
+    that failed to appear.
     """
     _ensure_models_imported()
     target = engine or get_engine()
-    report: Dict[str, Any] = {"engine": str(target.url), "tables": {}, "errors": 0}
+    report: Dict[str, Any] = {
+        "engine": str(target.url),
+        "tables": {},
+        "columns_added": [],
+        "errors": 0,
+    }
 
     create_errors: List[str] = []
     try:
         Base.metadata.create_all(bind=target)
     except Exception as exc:  # pragma: no cover - DB-level failure
         create_errors.append(f"{type(exc).__name__}: {exc}")
+
+    # Add columns missing from tables that already existed (create_all never
+    # alters existing tables). Best-effort; a single failure must not abort.
+    try:
+        report["columns_added"] = _reconcile_columns(target)
+    except Exception as exc:  # pragma: no cover - reconcile failure
+        create_errors.append(f"reconcile failed: {type(exc).__name__}: {exc}")
 
     try:
         live = set(inspect(target).get_table_names())
