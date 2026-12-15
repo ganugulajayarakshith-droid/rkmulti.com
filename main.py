@@ -680,6 +680,14 @@ def apple_app_site_association() -> FileResponse:
     )
 
 
+@app.get("/.well-known/assetlinks.json", include_in_schema=False)
+def android_assetlinks() -> FileResponse:
+    return FileResponse(
+        os.path.join(STATIC_DIR, ".well-known", "assetlinks.json"),
+        media_type="application/json",
+    )
+
+
 # Well-known URLs (Play Store App Links / iOS universal links readiness).
 app.mount("/.well-known", StaticFiles(directory=os.path.join(STATIC_DIR, ".well-known")), name="well-known")
 # ---------------------------------------------------------------------------

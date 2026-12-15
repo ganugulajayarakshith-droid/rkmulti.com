@@ -3,8 +3,10 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
-      "package_name": "in.rkmulti.app",
-      "sha256_cert_fingerprints": ["REPLACE_WITH_SHA256_CERT_FINGERPRINT"]
+      "package_name": "com.rkmulti.twa",
+      "sha256_cert_fingerprints": [
+        "23:3F:64:55:07:ED:88:2E:82:F4:59:11:66:D4:6E:AE:40:05:40:71:62:25:7E:89:E5:81:C5:BE:51:9D:F8:43"
+      ]
     }
   }
 ]
