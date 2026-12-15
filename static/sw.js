@@ -1,5 +1,5 @@
 /* RK Multi service worker — network-first app shell, cache for offline. */
-const VERSION = 'rkmulti-v2';
+const VERSION = 'rkmulti-v3';
 
 // Critical app shell: always try the network first so app updates are picked
 // up immediately instead of serving a stale HTML/JS/CSS mix (which caused a

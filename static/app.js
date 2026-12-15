@@ -11,7 +11,71 @@ const STAGE_LABELS = {
   delivered: 'DELIVERED'
 };
 
-let mode = 'customer';
+// The four core divisions of Rathnakrishna Multi Pvt Ltd.
+const DIVISIONS = [
+  {
+    id: 'agriculture',
+    name: 'Agriculture',
+    icon: '🌾',
+    tagline: 'Farm-fresh vegetables & fruits',
+    description: 'Direct-from-farm fresh produce — vegetables and fruits sourced daily and delivered at their freshest.',
+    business_lines: ['veg', 'fruits']
+  },
+  {
+    id: 'food-processing',
+    name: 'Food Processing',
+    icon: '🏭',
+    tagline: 'Processed, packed & purified',
+    description: 'Dehydrated foods, RO water and alkaline water — processed, packaged and quality-checked in-house.',
+    business_lines: ['dehydration', 'ro_water', 'alkaline_water']
+  },
+  {
+    id: 'retail',
+    name: 'Retail',
+    icon: '🛒',
+    tagline: 'Kirana & everyday grocery',
+    description: 'Packaged goods and everyday grocery essentials for households, delivered through our retail network.',
+    business_lines: ['kirana', 'laundry']
+  },
+  {
+    id: 'corporate',
+    name: 'Corporate Trading',
+    icon: '🤝',
+    tagline: 'Bulk supply & B2B trading',
+    description: 'Bulk supply, wholesale trading and corporate procurement across all our product lines.',
+    business_lines: []
+  }
+];
+
+// Business line → label / icon / division mapping (for product cards).
+const BUSINESS_LINES = {
+  veg: { label: 'Vegetables', icon: '🥬', division: 'agriculture' },
+  fruits: { label: 'Fruits', icon: '🍎', division: 'agriculture' },
+  kirana: { label: 'Kirana / Grocery', icon: '🛒', division: 'retail' },
+  ro_water: { label: 'RO Water', icon: '💧', division: 'food-processing' },
+  alkaline_water: { label: 'Alkaline Water', icon: '💧', division: 'food-processing' },
+  laundry: { label: 'Laundry Services', icon: '🧺', division: 'retail' },
+  dehydration: { label: 'Dehydrated Foods', icon: '🥫', division: 'food-processing' }
+};
+
+function businessLabel(bl) {
+  const entry = BUSINESS_LINES[bl];
+  return entry ? entry.label : (bl || 'General');
+}
+function businessIcon(bl) {
+  const entry = BUSINESS_LINES[bl];
+  return entry ? entry.icon : '📦';
+}
+function divisionForBusinessLine(bl) {
+  const entry = BUSINESS_LINES[bl];
+  return entry ? entry.division : 'corporate';
+}
+function divisionById(id) {
+  return DIVISIONS.find((d) => d.id === id) || null;
+}
+
+// App state.
+let currentView = 'home';
 let cart = [];
 let currentRestaurant = null;
 let currentKitchenRestaurant = null;
@@ -94,25 +158,67 @@ function vegBadge(isVeg) {
   return el('span', 'badge ' + (isVeg ? 'veg' : 'nonveg'), isVeg ? 'VEG' : 'NON-VEG');
 }
 
-function setMode(next) {
-  if (next === 'kitchen' && !hasRole('vendor') && !hasRole('kitchen')) {
+function cartCount() { return cart.reduce((n, c) => n + c.quantity, 0); }
+function cartTotal() { return cart.reduce((t, c) => t + Number(c.price) * c.quantity, 0); }
+
+function renderCartBadges() {
+  const n = cartCount();
+  const hb = $('header-cart-badge');
+  const bb = $('bottom-cart-badge');
+  if (hb) { hb.textContent = n; hb.classList.toggle('hidden', n === 0); }
+  if (bb) { bb.textContent = n; bb.classList.toggle('hidden', n === 0); }
+}
+
+/* ================= ROUTER / NAVIGATION ================= */
+
+function setView(view, arg) {
+  if (view === 'kitchen' && !hasRole('vendor') && !hasRole('kitchen')) {
     openAuthPanel();
     toast('Login as a vendor/kitchen to manage orders');
     return;
   }
-  mode = next;
-  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.mode === next));
-  $('view-customer').classList.toggle('active', next === 'customer');
-  $('view-orders').classList.toggle('active', next === 'orders');
-  $('view-kitchen').classList.toggle('active', next === 'kitchen');
+  if (view === 'account') { openAuthPanel(); return; }
+  if (view === 'cart') {
+    if (cart.length === 0) { toast('Your cart is empty'); setView('shop'); return; }
+    openCart();
+    return;
+  }
+
+  currentView = view;
+  document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
+  const target = $('view-' + view);
+  if (target) target.classList.add('active');
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === view));
   $('cart').classList.add('hidden');
   stopOrdersPolling();
-  if (next === 'customer') refreshCustomer();
-  else if (next === 'orders') { loadOrderHistory(); startOrdersPolling(); }
-  else refreshKitchen();
+
+  if (view === 'home') renderHome();
+  else if (view === 'divisions') renderDivisions(arg);
+  else if (view === 'about') renderAbout();
+  else if (view === 'shop') refreshCustomer();
+  else if (view === 'orders') { loadOrderHistory(); startOrdersPolling(); }
+  else if (view === 'kitchen') refreshKitchen();
+  else if (view === 'search') renderSearch(arg);
+
+  window.scrollTo(0, 0);
 }
 
-document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => setMode(tab.dataset.mode)));
+document.querySelectorAll('[data-nav]').forEach((a) => {
+  a.addEventListener('click', (e) => {
+    e.preventDefault();
+    setView(a.dataset.nav);
+  });
+});
+
+// Search bar.
+const searchInput = $('search-input');
+const searchBtn = $('search-btn');
+function doSearch() {
+  const q = (searchInput.value || '').trim();
+  setView('search', q);
+}
+if (searchBtn) searchBtn.addEventListener('click', doSearch);
+if (searchInput) searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
 
 /* ================= AUTH ================= */
 
@@ -141,6 +247,25 @@ function openAuthPanel() {
   const panel = $('auth-panel');
   panel.innerHTML = '';
   const inner = el('div', 'sheet-inner');
+
+  if (isLoggedIn()) {
+    const user = session.user;
+    inner.appendChild(el('h2', null, 'Account'));
+    inner.appendChild(el('div', 'muted', 'Logged in as ' + user.username));
+    if (user.email) inner.appendChild(el('div', 'muted', user.email));
+    if (user.phone) inner.appendChild(el('div', 'muted', user.phone));
+    inner.appendChild(el('div', 'badge open', (hasRole('vendor') || hasRole('kitchen')) ? 'Kitchen / Vendor' : 'Customer'));
+    const logout = el('button', 'btn danger wide', 'Log out');
+    logout.addEventListener('click', () => { panel.classList.add('hidden'); doLogout(); });
+    inner.appendChild(logout);
+    const close = el('button', 'btn ghost wide', 'Close');
+    close.addEventListener('click', () => panel.classList.add('hidden'));
+    inner.appendChild(close);
+    panel.appendChild(inner);
+    panel.classList.remove('hidden');
+    panel.onclick = (e) => { if (e.target === panel) panel.classList.add('hidden'); };
+    return;
+  }
 
   inner.appendChild(el('h2', null, 'Login'));
   const form = el('div', 'auth-form');
@@ -200,7 +325,7 @@ function applyLogin(data) {
   saveSession();
   renderAuthChip();
   toast('Logged in as ' + data.user.username);
-  if (hasRole('vendor') || hasRole('kitchen')) setMode('kitchen'); else setMode('customer');
+  if (hasRole('vendor') || hasRole('kitchen')) setView('kitchen'); else setView('shop');
 }
 
 async function doLogout() {
@@ -210,11 +335,242 @@ async function doLogout() {
   session = { token: null, user: null };
   saveSession();
   renderAuthChip();
-  setMode('customer');
+  setView('home');
   toast('Logged out');
 }
 
-/* ================= CUSTOMER ================= */
+/* ================= HOME ================= */
+
+function sectionTitle(text, linkLabel, onLink) {
+  const head = el('div', 'section-head');
+  head.appendChild(el('h2', 'section-title', text));
+  if (linkLabel) {
+    const link = el('button', 'back', linkLabel + ' →');
+    link.addEventListener('click', onLink);
+    head.appendChild(link);
+  }
+  return head;
+}
+
+function divisionCard(d, active) {
+  const card = el('div', 'division-card' + (active ? ' active' : ''));
+  const head = el('div', 'division-head');
+  head.appendChild(el('span', 'division-icon', d.icon));
+  head.appendChild(el('h3', 'division-name', d.name));
+  card.appendChild(head);
+  card.appendChild(el('div', 'division-tagline', d.tagline));
+  card.appendChild(el('p', 'division-desc', d.description));
+  card.addEventListener('click', () => setView('divisions', d.id));
+  return card;
+}
+
+function productCard(p) {
+  const card = el('div', 'product-card');
+  const img = el('div', 'product-img');
+  img.textContent = businessIcon(p.business_line);
+  card.appendChild(img);
+  card.appendChild(el('span', 'badge trending', 'Trending'));
+  card.appendChild(el('div', 'product-name', p.name));
+  card.appendChild(el('div', 'product-meta', businessLabel(p.business_line) + (p.unit && p.unit !== 'piece' ? ' · per ' + p.unit : '')));
+  card.addEventListener('click', () => setView('divisions', divisionForBusinessLine(p.business_line)));
+  return card;
+}
+
+function restaurantCard(r) {
+  const card = el('div', 'card restaurant-card');
+  const head = el('div', 'card-head');
+  head.appendChild(el('h3', null, r.name));
+  head.appendChild(el('span', 'badge ' + (r.is_open ? 'open' : 'closed'), r.is_open ? 'Open' : 'Closed'));
+  card.appendChild(head);
+  if (r.area) card.appendChild(el('div', 'prep', '📍 ' + r.area + ' · ~' + r.prep_time_mins + ' min'));
+  card.appendChild(el('button', 'btn small wide', 'Order now'));
+  card.addEventListener('click', () => { currentRestaurant = r; vegFilter = 'all'; setView('shop'); });
+  return card;
+}
+
+function ctaBand() {
+  const band = el('section', 'cta-band');
+  band.appendChild(el('h2', null, 'Bulk & corporate enquiries'));
+  band.appendChild(el('p', 'muted', 'Need wholesale supply or a corporate partnership? Our trading desk is ready to help.'));
+  const row = el('div', 'hero-cta');
+  const bulk = el('button', 'btn', 'Bulk enquiry');
+  bulk.addEventListener('click', () => setView('about'));
+  const contact = el('a', 'btn outline', 'Contact us');
+  contact.href = 'mailto:sales@rkmulti.com?subject=Bulk%20Enquiry';
+  row.appendChild(bulk);
+  row.appendChild(contact);
+  band.appendChild(row);
+  return band;
+}
+
+async function renderHome() {
+  const box = $('view-home');
+  box.innerHTML = '';
+
+  const hero = el('section', 'hero');
+  hero.appendChild(el('h1', 'hero-title', 'Fresh produce, groceries & meals'));
+  hero.appendChild(el('p', 'hero-sub', 'Agriculture · Food Processing · Retail · Corporate Trading — one platform from Rathnakrishna Multi Pvt Ltd.'));
+  const heroCta = el('div', 'hero-cta');
+  const shopBtn = el('button', 'btn hero-btn', 'Shop now');
+  shopBtn.addEventListener('click', () => setView('shop'));
+  const aboutBtn = el('button', 'btn outline hero-btn', 'About us');
+  aboutBtn.addEventListener('click', () => setView('about'));
+  heroCta.appendChild(shopBtn);
+  heroCta.appendChild(aboutBtn);
+  hero.appendChild(heroCta);
+  box.appendChild(hero);
+
+  box.appendChild(sectionTitle('Our divisions', 'View all', () => setView('divisions')));
+  const dgrid = el('div', 'division-grid');
+  DIVISIONS.forEach((d) => dgrid.appendChild(divisionCard(d)));
+  box.appendChild(dgrid);
+
+  box.appendChild(sectionTitle('Trending products'));
+  const strip = el('div', 'strip');
+  try {
+    const data = await api('/products');
+    const items = data.items || [];
+    if (!items.length) strip.appendChild(el('p', 'muted', 'Products are being added — check back soon.'));
+    items.forEach((p) => strip.appendChild(productCard(p)));
+  } catch (e) {
+    strip.appendChild(el('p', 'muted', 'Could not load trending products.'));
+  }
+  box.appendChild(strip);
+
+  box.appendChild(sectionTitle('Popular kitchens', 'Order', () => setView('shop')));
+  const kgrid = el('div', 'grid');
+  try {
+    const data = await api('/restaurants');
+    const items = data.items || [];
+    if (!items.length) kgrid.appendChild(el('p', 'muted', 'No kitchens yet.'));
+    items.forEach((r) => kgrid.appendChild(restaurantCard(r)));
+  } catch (e) {
+    kgrid.appendChild(el('p', 'muted', 'Could not load kitchens.'));
+  }
+  box.appendChild(kgrid);
+
+  box.appendChild(ctaBand());
+}
+
+/* ================= DIVISIONS / CATEGORIES ================= */
+
+function renderDivisions(activeId) {
+  const box = $('view-divisions');
+  box.innerHTML = '';
+  box.appendChild(el('h2', 'section-title', 'Categories / Divisions'));
+  box.appendChild(el('p', 'muted', 'Explore our four core divisions and the products under each.'));
+  const grid = el('div', 'division-grid');
+  DIVISIONS.forEach((d) => grid.appendChild(divisionCard(d, activeId === d.id)));
+  box.appendChild(grid);
+
+  const active = divisionById(activeId);
+  box.appendChild(el('h3', 'section-title', active ? active.name + ' products' : 'All products'));
+  const list = el('div', 'strip');
+  box.appendChild(list);
+  loadDivisionProducts(list, active);
+}
+
+async function loadDivisionProducts(container, division) {
+  setLoading(container, 'Loading products…');
+  try {
+    const data = await api('/products');
+    let items = data.items || [];
+    if (division && division.business_lines.length) {
+      items = items.filter((p) => division.business_lines.indexOf(p.business_line) !== -1);
+    }
+    container.innerHTML = '';
+    if (!items.length) container.appendChild(el('p', 'muted', 'No products in this division yet.'));
+    items.forEach((p) => container.appendChild(productCard(p)));
+  } catch (e) {
+    errorBox(container, 'Could not load products: ' + e.message, () => loadDivisionProducts(container, division));
+  }
+}
+
+/* ================= ABOUT US ================= */
+
+function renderAbout() {
+  const box = $('view-about');
+  box.innerHTML = '';
+
+  const hero = el('section', 'about-hero');
+  hero.appendChild(el('h1', null, 'Rathnakrishna Multi Pvt Ltd'));
+  hero.appendChild(el('p', 'muted', 'rkmulti.com'));
+  box.appendChild(hero);
+
+  box.appendChild(el('h2', 'section-title', 'Who we are'));
+  const overview = el('p', 'about-text');
+  overview.textContent = 'Rathnakrishna Multi Pvt Ltd is a diversified multi-division company operating across agriculture, food processing, retail and corporate trading. From farm-fresh produce to processed foods and everyday grocery, we bring the full supply chain under one roof — so customers get better quality, fresher goods and fairer prices.';
+  box.appendChild(overview);
+
+  box.appendChild(el('h2', 'section-title', 'Our mission'));
+  box.appendChild(el('div', 'mission', 'To deliver fresh, safe and affordable everyday essentials — from farm produce to processed foods and retail grocery — through a single, reliable platform.'));
+
+  box.appendChild(el('h2', 'section-title', 'Our divisions'));
+  const grid = el('div', 'about-grid');
+  DIVISIONS.forEach((d) => {
+    const card = el('div', 'card about-division');
+    const head = el('div', 'division-head');
+    head.appendChild(el('span', 'division-icon', d.icon));
+    head.appendChild(el('h3', 'division-name', d.name));
+    card.appendChild(head);
+    card.appendChild(el('div', 'division-tagline', d.tagline));
+    card.appendChild(el('p', 'division-desc', d.description));
+    grid.appendChild(card);
+  });
+  box.appendChild(grid);
+
+  box.appendChild(el('h2', 'section-title', 'Contact & bulk enquiries'));
+  const contact = el('div', 'contact-ctas');
+  const bulk = el('a', 'btn cta-btn', '📧 Bulk enquiry');
+  bulk.href = 'mailto:sales@rkmulti.com?subject=Bulk%20Enquiry';
+  const call = el('a', 'btn outline cta-btn', '📞 Call us');
+  call.href = 'tel:+919000000000';
+  const wa = el('a', 'btn ghost cta-btn', '💬 WhatsApp');
+  wa.href = 'https://wa.me/919000000000';
+  contact.appendChild(bulk);
+  contact.appendChild(call);
+  contact.appendChild(wa);
+  box.appendChild(contact);
+  box.appendChild(el('p', 'muted', 'Email: sales@rkmulti.com · Phone: +91 90000 00000'));
+}
+
+/* ================= SEARCH ================= */
+
+async function renderSearch(query) {
+  const box = $('search-results');
+  setLoading(box, 'Searching…');
+  try {
+    const q = (query || '').trim().toLowerCase();
+    const [prodRes, restRes] = await Promise.all([
+      api('/products' + (q ? '?q=' + encodeURIComponent(q) : '')),
+      api('/restaurants')
+    ]);
+    box.innerHTML = '';
+    box.appendChild(el('h2', 'section-title', q ? 'Results for "' + query + '"' : 'All products'));
+    const products = prodRes.items || [];
+    const restaurants = (restRes.items || []).filter((r) => !q || r.name.toLowerCase().indexOf(q) !== -1);
+
+    if (products.length) {
+      box.appendChild(el('h3', 'section-title', 'Products'));
+      const strip = el('div', 'strip');
+      products.forEach((p) => strip.appendChild(productCard(p)));
+      box.appendChild(strip);
+    }
+    if (restaurants.length) {
+      box.appendChild(el('h3', 'section-title', 'Kitchens'));
+      const grid = el('div', 'grid');
+      restaurants.forEach((r) => grid.appendChild(restaurantCard(r)));
+      box.appendChild(grid);
+    }
+    if (!products.length && !restaurants.length) {
+      box.appendChild(el('p', 'muted', 'No matches. Try "tomato", "rice", "water" or "dosa".'));
+    }
+  } catch (e) {
+    errorBox(box, 'Search failed: ' + e.message, () => renderSearch(query));
+  }
+}
+
+/* ================= SHOP / CUSTOMER ================= */
 
 async function refreshCustomer() {
   await loadRestaurants();
@@ -310,12 +666,10 @@ function addToCart(item) {
   toast('Added ' + item.name);
 }
 
-function cartCount() { return cart.reduce((n, c) => n + c.quantity, 0); }
-function cartTotal() { return cart.reduce((t, c) => t + Number(c.price) * c.quantity, 0); }
-
 function renderCartBar() {
+  renderCartBadges();
   const bar = $('cart');
-  if (mode !== 'customer' || !currentRestaurant || tracking || cart.length === 0) { bar.classList.add('hidden'); return; }
+  if (currentView !== 'shop' || !currentRestaurant || tracking || cart.length === 0) { bar.classList.add('hidden'); return; }
   bar.classList.remove('hidden');
   $('cart-count').textContent = cartCount() + (cartCount() === 1 ? ' item' : ' items');
   $('cart-total').textContent = inr(cartTotal());
@@ -342,7 +696,6 @@ function openCart() {
     row.appendChild(qty);
     inner.appendChild(row);
   });
-  // Payment method selection (COD / UPI)
   inner.appendChild(el('h3', 'pay-title', 'Payment method'));
   const payWrap = el('div', 'pay-options');
   const cod = el('button', 'pay-option' + (paymentMethod === 'cod' ? ' active' : ''), 'Cash on Delivery');
@@ -376,13 +729,11 @@ async function placeOrder() {
   const kotItems = cart.map((c) => ({ menu_item_id: c.menu_item_id, name: c.name, quantity: String(c.quantity), price: String(c.price) }));
   const orderItems = cart.map((c) => ({ product_id: c.menu_item_id, name: c.name, quantity: String(c.quantity), rate: String(c.price), unit: 'piece' }));
   try {
-    // Persist the order (payment method + order history).
     const order = await api('/orders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ customer_id: currentCustomerId(), items: orderItems, payment_method: paymentMethod, restaurant_id: restaurantId })
     });
-    // Also push to the kitchen queue (keeps KOT flow intact).
     const kot = await api('/restaurants/' + restaurantId + '/kot', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -446,7 +797,7 @@ function renderTracker(box, kot, order) {
   });
   const actions = el('div', 'actions');
   const history = el('button', 'btn outline', 'Order History');
-  history.addEventListener('click', () => { setMode('orders'); });
+  history.addEventListener('click', () => { setView('orders'); });
   actions.appendChild(history);
   const newOrder = el('button', 'btn', 'Order again');
   newOrder.addEventListener('click', () => {
@@ -482,8 +833,6 @@ async function loadOrderHistory() {
   } catch (e) {
     ordersFailures += 1;
     errorBox(box, 'Could not load orders: ' + e.message, () => { ordersFailures = 0; loadOrderHistory(); });
-    // Stop auto-polling after repeated failures so a persistent server error
-    // doesn't turn into an endless console-error / retry loop.
     if (ordersFailures >= 3) stopOrdersPolling();
   }
 }
@@ -525,7 +874,7 @@ function payBadge(method, status) {
 
 function startOrdersPolling() {
   stopOrdersPolling();
-  ordersTimer = setInterval(() => { if (mode === 'orders') loadOrderHistory(); }, 3000);
+  ordersTimer = setInterval(() => { if (currentView === 'orders') loadOrderHistory(); }, 3000);
 }
 
 function stopOrdersPolling() {
@@ -644,6 +993,14 @@ async function loadKitchenMenu(restaurantId) {
 
 /* init */
 renderAuthChip();
-setMode('customer');
+renderCartBadges();
+setView('home');
+
+
+
+
+
+
+
 
 

@@ -3,50 +3,68 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#ff6b35">
-  <title>RK Multi — Order &amp; Kitchen</title>
+  <meta name="theme-color" content="#131921">
+  <meta name="description" content="Rathnakrishna Multi Pvt Ltd — Agriculture, Food Processing, Retail and Corporate Trading. Order groceries, meals and more at rkmulti.com.">
+  <title>Rathnakrishna Multi | rkmulti.com — Groceries, Meals &amp; More</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/static/icon-192.png">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-row">
-      <div class="brand">
+  <header class="site-header">
+    <div class="header-main">
+      <a class="brand" href="#" data-nav="home" aria-label="Rathnakrishna Multi home">
         <span class="brand-mark">RK</span>
-        <span class="brand-name">RK Multi</span>
+        <span class="brand-text">
+          <span class="brand-name">Rathnakrishna Multi</span>
+          <span class="brand-domain">rkmulti.com</span>
+        </span>
+      </a>
+      <div class="search-box">
+        <input id="search-input" type="search" placeholder="Search products, meals, divisions…" aria-label="Search">
+        <button id="search-btn" type="button" aria-label="Search">Search</button>
       </div>
-      <button id="auth-chip" class="auth-chip" type="button">Login</button>
+      <div class="header-actions">
+        <button id="auth-chip" class="auth-chip" type="button">Login</button>
+        <a class="header-link" href="#" data-nav="orders">Orders</a>
+        <a class="header-link cart-link" href="#" data-nav="cart">
+          <span class="cart-icon">🛒</span>
+          <span class="cart-label">Cart</span>
+          <span id="header-cart-badge" class="cart-badge hidden">0</span>
+        </a>
+      </div>
     </div>
-    <nav class="tabs" role="tablist">
-      <button class="tab active" id="tab-customer" data-mode="customer">Shop</button>
-      <button class="tab" id="tab-orders" data-mode="orders">Orders</button>
-      <button class="tab" id="tab-kitchen" data-mode="kitchen">Kitchen</button>
+    <nav class="header-nav" aria-label="Primary">
+      <a class="nav-link active" href="#" data-nav="home">Home</a>
+      <a class="nav-link" href="#" data-nav="divisions">Categories / Divisions</a>
+      <a class="nav-link" href="#" data-nav="about">About Us</a>
+      <a class="nav-link" href="#" data-nav="shop">Shop</a>
+      <a class="nav-link" href="#" data-nav="orders">Orders</a>
     </nav>
   </header>
 
   <main id="app" class="app">
-    <!-- Customer view -->
-    <section id="view-customer" class="view active">
+    <section id="view-home" class="view active" aria-label="Home"></section>
+    <section id="view-divisions" class="view" aria-label="Divisions"></section>
+    <section id="view-about" class="view" aria-label="About us"></section>
+    <section id="view-shop" class="view" aria-label="Shop">
       <div id="customer-restaurants"></div>
       <div id="customer-menu" class="hidden"></div>
       <div id="customer-tracker" class="hidden"></div>
     </section>
-
-    <!-- Order history (customer) -->
-    <section id="view-orders" class="view">
+    <section id="view-orders" class="view" aria-label="Orders">
       <div id="order-history"></div>
     </section>
-
-    <!-- Kitchen / vendor view -->
-    <section id="view-kitchen" class="view">
+    <section id="view-kitchen" class="view" aria-label="Kitchen">
       <div id="kitchen-selector"></div>
       <div id="kitchen-kots"></div>
       <div id="kitchen-menu"></div>
     </section>
+    <section id="view-search" class="view" aria-label="Search results">
+      <div id="search-results"></div>
+    </section>
   </main>
-
   <!-- Cart (customer) -->
   <aside id="cart" class="cart-bar hidden">
     <div class="cart-summary">
@@ -58,9 +76,20 @@
   <div id="cart-panel" class="sheet hidden"></div>
   <div id="auth-panel" class="sheet hidden"></div>
 
+  <nav class="bottom-nav" aria-label="Mobile">
+    <button class="bottom-nav-item active" data-nav="home" type="button"><span class="bn-icon">🏠</span><span>Home</span></button>
+    <button class="bottom-nav-item" data-nav="divisions" type="button"><span class="bn-icon">🗂️</span><span>Categories</span></button>
+    <button class="bottom-nav-item" data-nav="cart" type="button"><span class="bn-icon">🛒</span><span>Cart</span><span id="bottom-cart-badge" class="cart-badge hidden">0</span></button>
+    <button class="bottom-nav-item" data-nav="orders" type="button"><span class="bn-icon">📦</span><span>Orders</span></button>
+    <button class="bottom-nav-item" data-nav="account" type="button"><span class="bn-icon">👤</span><span>Account</span></button>
+  </nav>
+
   <footer class="foot">
-    <a href="/privacy">Privacy Policy</a>
-    <span>Rathnakrishna Multi Pvt Ltd</span>
+    <div class="foot-links">
+      <a href="/privacy">Privacy Policy</a>
+      <a href="#" data-nav="about">About Us</a>
+    </div>
+    <span>&copy; Rathnakrishna Multi Pvt Ltd</span>
   </footer>
 
   <div id="toast" class="toast hidden"></div>
@@ -69,7 +98,6 @@
   <script>
     (function () {
       if (!('serviceWorker' in navigator)) return;
-
       function showUpdateBar() {
         const bar = document.getElementById('update-bar');
         if (!bar) return;
@@ -84,7 +112,6 @@
         bar.appendChild(btn);
         bar.classList.remove('hidden');
       }
-
       window.addEventListener('load', function () {
         navigator.serviceWorker.register('/sw.js').then(function (reg) {
           if (reg.waiting) showUpdateBar();
@@ -102,3 +129,4 @@
   <script src="/static/app.js" defer></script>
 </body>
 </html>
+
