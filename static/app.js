@@ -464,10 +464,54 @@ function renderDivisions(activeId) {
   box.appendChild(grid);
 
   const active = divisionById(activeId);
+
+  // Corporate Trading is B2B — surface bulk supply / enquiry instead of a
+  // product shelf (it has no direct retail product lines).
+  if (active && active.id === 'corporate') {
+    box.appendChild(renderCorporatePanel());
+    return;
+  }
+
   box.appendChild(el('h3', 'section-title', active ? active.name + ' products' : 'All products'));
   const list = el('div', 'strip');
   box.appendChild(list);
   loadDivisionProducts(list, active);
+}
+
+function renderCorporatePanel() {
+  const panel = el('section', 'cta-band');
+  panel.appendChild(el('h2', null, 'Corporate Trading — bulk supply & B2B'));
+  panel.appendChild(el('p', 'muted', 'Wholesale agriculture produce, processed foods and retail grocery at scale for corporates, caterers, canteens and institutions.'));
+
+  const perks = el('div', 'about-grid');
+  const items = [
+    ['📦', 'Wholesale pricing', 'Volume-based rates across every product line.'],
+    ['🚛', 'Scheduled supply', 'Reliable, recurring delivery for institutions and canteens.'],
+    ['📑', 'Credit & GST billing', 'Corporate credit terms and GST-compliant invoicing.']
+  ];
+  items.forEach(([icon, title, desc]) => {
+    const card = el('div', 'card about-division');
+    const head = el('div', 'division-head');
+    head.appendChild(el('span', 'division-icon', icon));
+    head.appendChild(el('h3', 'division-name', title));
+    card.appendChild(head);
+    card.appendChild(el('p', 'division-desc', desc));
+    perks.appendChild(card);
+  });
+  panel.appendChild(perks);
+
+  const ctaRow = el('div', 'hero-cta');
+  const bulk = el('a', 'btn', '📧 Bulk enquiry');
+  bulk.href = 'mailto:sales@rkmulti.com?subject=Corporate%20Bulk%20Enquiry';
+  const call = el('a', 'btn outline', '📞 Talk to sales');
+  call.href = 'tel:+919000000000';
+  const wa = el('a', 'btn ghost', '💬 WhatsApp');
+  wa.href = 'https://wa.me/919000000000';
+  ctaRow.appendChild(bulk);
+  ctaRow.appendChild(call);
+  ctaRow.appendChild(wa);
+  panel.appendChild(ctaRow);
+  return panel;
 }
 
 async function loadDivisionProducts(container, division) {
