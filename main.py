@@ -369,6 +369,8 @@ class ProductCreateRequest(BaseModel):
     business_line: Optional[str] = None
     description: str = ""
     is_active: bool = True
+    price: Optional[Decimal] = None
+    stock: Optional[int] = None
 
 
 class ProductUpdateRequest(BaseModel):
@@ -380,6 +382,8 @@ class ProductUpdateRequest(BaseModel):
     business_line: Optional[str] = None
     description: Optional[str] = None
     is_active: Optional[bool] = None
+    price: Optional[Decimal] = None
+    stock: Optional[int] = None
 
 
 class CartCreateRequest(BaseModel):
@@ -498,16 +502,33 @@ def _seed(db: Session) -> Dict[str, Any]:
 
     product_repo = repos.ProductRepository(db)
     products = [
-        Product("prd_veg_tomato", "Tomato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-TOM-001", business_line="veg"),
-        Product("prd_veg_potato", "Potato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-POT-002", business_line="veg"),
-        Product("prd_fruit_apple", "Apple", category_id="fruits", unit="kg", sku="FRT-APL-001", business_line="fruits"),
-        Product("prd_kirana_rice", "Basmati Rice", category_id="kirana", unit="kg", sku="KIR-RIC-001", business_line="kirana"),
-        Product("prd_water_can", "RO Water Can (20L)", category_id="water", unit="can", sku="WAT-CAN-020", business_line="ro_water"),
+        Product("prd_veg_tomato", "Tomato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-TOM-001", business_line="veg", description="Farm-fresh ripe tomatoes, sourced daily.", price=Decimal("40.00"), stock=120),
+        Product("prd_veg_potato", "Potato", category_id="veg", subcategory_id="loose", unit="kg", sku="VEG-POT-002", business_line="veg", description="Everyday potatoes for curries and fries.", price=Decimal("32.00"), stock=200),
+        Product("prd_fruit_apple", "Apple", category_id="fruits", unit="kg", sku="FRT-APL-001", business_line="fruits", description="Crisp, sweet apples from the orchard.", price=Decimal("140.00"), stock=80),
+        Product("prd_fruit_banana", "Banana", category_id="fruits", unit="kg", sku="FRT-BAN-002", business_line="fruits", description="Naturally ripened bananas, rich in potassium.", price=Decimal("55.00"), stock=150),
+        Product("prd_kirana_rice", "Basmati Rice", category_id="kirana", unit="kg", sku="KIR-RIC-001", business_line="kirana", description="Long-grain basmati rice, aged for aroma.", price=Decimal("185.00"), stock=60),
+        Product("prd_kirana_toor", "Toor Dal", category_id="kirana", unit="kg", sku="KIR-DAL-002", business_line="kirana", description="Unpolished toor dal for daily cooking.", price=Decimal("150.00"), stock=70),
+        Product("prd_water_can", "RO Water Can (20L)", category_id="water", unit="can", sku="WAT-CAN-020", business_line="ro_water", description="Purified RO drinking water, 20-litre can.", price=Decimal("80.00"), stock=90),
+        Product("prd_alkaline_can", "Alkaline Water Can (20L)", category_id="water", unit="can", sku="WAT-ALK-020", business_line="alkaline_water", description="pH-balanced alkaline water, 20-litre can.", price=Decimal("120.00"), stock=40),
+        Product("prd_dehyd_onion", "Dehydrated Onion Flakes", category_id="dehydration", unit="kg", sku="DEH-ONI-001", business_line="dehydration", description="Sun-dried onion flakes for cooking and export.", price=Decimal("260.00"), stock=25),
+        Product("prd_dehyd_mango", "Dehydrated Mango Slices", category_id="dehydration", unit="kg", sku="DEH-MAN-002", business_line="dehydration", description="Naturally sweet dried mango slices.", price=Decimal("450.00"), stock=15),
+        Product("prd_laundry_wash", "Laundry Wash & Fold", category_id="laundry", unit="kg", sku="LND-WSH-001", business_line="laundry", description="Wash, dry and fold service per kilogram.", price=Decimal("60.00"), stock=100),
     ]
     for product in products:
-        if product_repo.get(product.product_id) is None:
+        existing = product_repo.get(product.product_id)
+        if existing is None:
             product_repo.add(product)
             summary["products"] += 1
+        else:
+            # Backfill price/stock on rows seeded before those fields existed.
+            changes: Dict[str, Any] = {}
+            if getattr(existing, "price", None) is None and product.price is not None:
+                changes["price"] = product.price
+            if getattr(existing, "stock", None) is None and product.stock is not None:
+                changes["stock"] = product.stock
+            if changes:
+                product_repo.update(product.product_id, **changes)
+                summary["products"] += 1
 
     _seed_restaurants(db, summary)
     _seed_orders(db, summary)
@@ -787,6 +808,7 @@ def list_products(
     business_line: Optional[str] = Query(None, description="Filter by business_line"),
     category_id: Optional[str] = Query(None, description="Filter by category_id"),
     q: Optional[str] = Query(None, description="Case-insensitive name substring"),
+    sort: Optional[str] = Query(None, description="Sort: price_asc, price_desc, name_asc, name_desc"),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     products = repos.ProductRepository(db).all()
@@ -801,6 +823,18 @@ def list_products(
     if q:
         needle = q.strip().lower()
         products = [p for p in products if needle in p.name.lower()]
+
+    if sort:
+        if sort == "price_asc":
+            products.sort(key=lambda p: (p.price is None, p.price or Decimal("0")))
+        elif sort == "price_desc":
+            products.sort(key=lambda p: (p.price is None, -(p.price or Decimal("0"))))
+        elif sort == "name_asc":
+            products.sort(key=lambda p: p.name.lower())
+        elif sort == "name_desc":
+            products.sort(key=lambda p: p.name.lower(), reverse=True)
+        else:
+            raise HTTPException(status_code=400, detail=f"PRD-0005: unknown sort {sort!r}")
     return {"items": [p.to_dict() for p in products], "count": len(products)}
 
 
@@ -825,6 +859,8 @@ def create_product(req: ProductCreateRequest, db: Session = Depends(get_db)) -> 
             business_line=_parse_business_line(req.business_line),
             description=req.description,
             is_active=req.is_active,
+            price=req.price,
+            stock=req.stock,
         )
         return repos.ProductRepository(db).add(product).to_dict()
     except ValueError as exc:

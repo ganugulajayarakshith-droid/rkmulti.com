@@ -94,6 +94,8 @@ def _product_to_domain(row: m.Product) -> Product:
         business_line=row.business_line,
         description=row.description,
         is_active=row.is_active,
+        price=row.price,
+        stock=row.stock,
     )
 
 
@@ -366,6 +368,8 @@ class ProductRepository:
                 business_line=product.business_line,
                 description=product.description,
                 is_active=product.is_active,
+                price=product.price,
+                stock=product.stock,
             )
         )
         self.session.commit()

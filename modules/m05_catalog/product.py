@@ -15,6 +15,7 @@ Code → tests/modules/m05_catalog/test_product.py · 🔒 locked (M05).
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, Dict, Optional
 
 from modules.m02_business.business_line import BusinessLine
@@ -33,6 +34,8 @@ class Product:
         business_line: Optional[str] = None,
         description: str = "",
         is_active: bool = True,
+        price: Optional[Decimal] = None,
+        stock: Optional[int] = None,
     ) -> None:
         if not product_id.strip():
             raise ValueError("PRD-0001: product_id cannot be empty")
@@ -49,6 +52,8 @@ class Product:
         self.business_line = business_line
         self.description = description
         self.is_active = is_active
+        self.price = Decimal(str(price)) if price is not None else None
+        self.stock = stock
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -61,4 +66,6 @@ class Product:
             "business_line": self.business_line,
             "description": self.description,
             "is_active": self.is_active,
+            "price": str(self.price) if self.price is not None else None,
+            "stock": self.stock,
         }

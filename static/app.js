@@ -74,6 +74,19 @@ function divisionById(id) {
   return DIVISIONS.find((d) => d.id === id) || null;
 }
 
+// Category id → friendly label (used by product cards + category filters).
+const CATEGORIES = {
+  veg: 'Vegetables',
+  fruits: 'Fruits',
+  kirana: 'Kirana / Grocery',
+  water: 'Water',
+  dehydration: 'Dehydrated Foods',
+  laundry: 'Laundry'
+};
+function categoryLabel(id) {
+  return CATEGORIES[id] || (id ? id.replace(/_/g, ' ') : 'General');
+}
+
 // App state.
 let currentView = 'home';
 let cart = [];
@@ -85,6 +98,14 @@ let trackerTimer = null;
 let ordersTimer = null;
 let ordersFailures = 0;
 let paymentMethod = 'cod';
+
+// Product catalog + product cart state (independent of the restaurant menu cart).
+let productCart = [];
+let catalogProducts = [];
+let catalogDivision = 'all';
+let catalogCategory = 'all';
+let catalogQuery = '';
+let catalogSort = 'featured';
 
 // Auth/session state (persisted in localStorage for the demo PWA).
 let session = loadSession();
@@ -160,9 +181,11 @@ function vegBadge(isVeg) {
 
 function cartCount() { return cart.reduce((n, c) => n + c.quantity, 0); }
 function cartTotal() { return cart.reduce((t, c) => t + Number(c.price) * c.quantity, 0); }
+function productCartCount() { return productCart.reduce((n, c) => n + c.quantity, 0); }
+function productCartTotal() { return productCart.reduce((t, c) => t + Number(c.price) * c.quantity, 0); }
 
 function renderCartBadges() {
-  const n = cartCount();
+  const n = cartCount() + productCartCount();
   const hb = $('header-cart-badge');
   const bb = $('bottom-cart-badge');
   if (hb) { hb.textContent = n; hb.classList.toggle('hidden', n === 0); }
@@ -179,7 +202,8 @@ function setView(view, arg) {
   }
   if (view === 'account') { openAuthPanel(); return; }
   if (view === 'cart') {
-    if (cart.length === 0) { toast('Your cart is empty'); setView('shop'); return; }
+    if (cart.length === 0 && productCart.length > 0) { openProductCart(); return; }
+    if (cart.length === 0) { toast('Your cart is empty'); setView('divisions'); return; }
     openCart();
     return;
   }
@@ -364,15 +388,52 @@ function divisionCard(d, active) {
   return card;
 }
 
+function priceLabel(p) {
+  if (p.price == null) return 'Price on request';
+  let s = inr(p.price);
+  if (p.unit && p.unit !== 'piece') s += ' / ' + p.unit;
+  return s;
+}
+
+function stockLabel(p) {
+  if (p.stock == null) return 'In stock';
+  if (p.stock <= 0) return 'Out of stock';
+  return p.stock + ' in stock';
+}
+
+function stockBadge(p) {
+  const available = p.stock == null || p.stock > 0;
+  return el('span', 'badge ' + (available ? 'open' : 'closed'), available ? stockLabel(p) : 'Out of stock');
+}
+
 function productCard(p) {
   const card = el('div', 'product-card');
   const img = el('div', 'product-img');
   img.textContent = businessIcon(p.business_line);
   card.appendChild(img);
-  card.appendChild(el('span', 'badge trending', 'Trending'));
+
+  const div = divisionById(divisionForBusinessLine(p.business_line));
+  if (div) card.appendChild(el('span', 'badge division', div.name));
+
   card.appendChild(el('div', 'product-name', p.name));
-  card.appendChild(el('div', 'product-meta', businessLabel(p.business_line) + (p.unit && p.unit !== 'piece' ? ' · per ' + p.unit : '')));
-  card.addEventListener('click', () => setView('divisions', divisionForBusinessLine(p.business_line)));
+  card.appendChild(el('div', 'product-meta', businessLabel(p.business_line) + (p.category_id ? ' · ' + categoryLabel(p.category_id) : '')));
+  card.appendChild(el('div', 'product-price', priceLabel(p)));
+
+  const stock = el('div', 'product-stock' + ((p.stock != null && p.stock <= 0) ? ' out' : ''), stockLabel(p));
+  card.appendChild(stock);
+
+  const purchasable = (p.stock == null || p.stock > 0) && p.price != null;
+  const actions = el('div', 'product-actions');
+  const add = el('button', 'btn small', 'Add to Cart');
+  add.disabled = !purchasable;
+  add.addEventListener('click', (e) => { e.stopPropagation(); addProductToCart(p, 1); });
+  const view = el('button', 'btn ghost small', 'Details');
+  view.addEventListener('click', (e) => { e.stopPropagation(); openProductDetail(p); });
+  actions.appendChild(add);
+  actions.appendChild(view);
+  card.appendChild(actions);
+
+  card.addEventListener('click', () => openProductDetail(p));
   return card;
 }
 
@@ -426,16 +487,16 @@ async function renderHome() {
   box.appendChild(dgrid);
 
   box.appendChild(sectionTitle('Trending products'));
-  const strip = el('div', 'strip');
+  const tgrid = el('div', 'product-grid');
   try {
     const data = await api('/products');
     const items = data.items || [];
-    if (!items.length) strip.appendChild(el('p', 'muted', 'Products are being added — check back soon.'));
-    items.forEach((p) => strip.appendChild(productCard(p)));
+    if (!items.length) tgrid.appendChild(el('p', 'muted', 'Products are being added — check back soon.'));
+    items.forEach((p) => tgrid.appendChild(productCard(p)));
   } catch (e) {
-    strip.appendChild(el('p', 'muted', 'Could not load trending products.'));
+    tgrid.appendChild(el('p', 'muted', 'Could not load trending products.'));
   }
-  box.appendChild(strip);
+  box.appendChild(tgrid);
 
   box.appendChild(sectionTitle('Popular kitchens', 'Order', () => setView('shop')));
   const kgrid = el('div', 'grid');
@@ -455,27 +516,132 @@ async function renderHome() {
 /* ================= DIVISIONS / CATEGORIES ================= */
 
 function renderDivisions(activeId) {
+  catalogDivision = activeId || 'all';
+  catalogCategory = 'all';
+  catalogQuery = '';
+  catalogSort = 'featured';
+
   const box = $('view-divisions');
   box.innerHTML = '';
-  box.appendChild(el('h2', 'section-title', 'Categories / Divisions'));
-  box.appendChild(el('p', 'muted', 'Explore our four core divisions and the products under each.'));
-  const grid = el('div', 'division-grid');
-  DIVISIONS.forEach((d) => grid.appendChild(divisionCard(d, activeId === d.id)));
+  box.appendChild(el('h2', 'section-title', 'Product Catalog'));
+  box.appendChild(el('p', 'muted', 'Browse by division, category or search, and sort by price.'));
+
+  const tabs = el('div', 'filter-bar');
+  [['all', 'All']].concat(DIVISIONS.map((d) => [d.id, d.name])).forEach(([id, label]) => {
+    const chip = el('button', 'chip' + (catalogDivision === id ? ' active' : ''), label);
+    chip.addEventListener('click', () => { catalogDivision = id; renderCatalogResults(); });
+    tabs.appendChild(chip);
+  });
+  box.appendChild(tabs);
+
+  const tools = el('div', 'catalog-tools');
+  const search = el('input', 'input catalog-search');
+  search.type = 'search';
+  search.placeholder = 'Search products…';
+  search.value = catalogQuery;
+  search.addEventListener('input', () => { catalogQuery = search.value.trim(); renderCatalogResults(); });
+  tools.appendChild(search);
+
+  const sort = el('select', 'input catalog-sort');
+  [['featured', 'Featured'], ['price_asc', 'Price: Low to High'], ['price_desc', 'Price: High to Low'], ['name_asc', 'Name: A to Z'], ['name_desc', 'Name: Z to A']].forEach(([val, label]) => {
+    const opt = el('option', null, label);
+    opt.value = val;
+    sort.appendChild(opt);
+  });
+  sort.value = catalogSort;
+  sort.addEventListener('change', () => { catalogSort = sort.value; renderCatalogResults(); });
+  tools.appendChild(sort);
+  box.appendChild(tools);
+
+  const catBar = el('div', 'filter-bar catalog-cats');
+  box.appendChild(catBar);
+
+  const grid = el('div', 'product-grid');
   box.appendChild(grid);
 
-  const active = divisionById(activeId);
+  const summary = el('div', 'product-cart-summary hidden');
+  box.appendChild(summary);
 
-  // Corporate Trading is B2B — surface bulk supply / enquiry instead of a
-  // product shelf (it has no direct retail product lines).
-  if (active && active.id === 'corporate') {
-    box.appendChild(renderCorporatePanel());
+  fetchCatalog();
+}
+
+async function fetchCatalog() {
+  try {
+    const data = await api('/products');
+    catalogProducts = data.items || [];
+  } catch (e) {
+    catalogProducts = [];
+    toast('Could not load catalog');
+  }
+  renderCatalogResults();
+}
+
+function renderCatalogResults() {
+  const box = $('view-divisions');
+  const catBar = box.querySelector('.catalog-cats');
+  const grid = box.querySelector('.product-grid');
+  const summary = box.querySelector('.product-cart-summary');
+
+  // Corporate Trading is B2B — bulk supply / enquiry instead of a product shelf.
+  if (catalogDivision === 'corporate') {
+    grid.innerHTML = '';
+    grid.appendChild(renderCorporatePanel());
+    catBar.innerHTML = '';
+    renderProductCartSummary(summary);
     return;
   }
 
-  box.appendChild(el('h3', 'section-title', active ? active.name + ' products' : 'All products'));
-  const list = el('div', 'strip');
-  box.appendChild(list);
-  loadDivisionProducts(list, active);
+  let items = catalogProducts.slice();
+  const division = divisionById(catalogDivision);
+  if (division && division.business_lines.length) {
+    items = items.filter((p) => division.business_lines.indexOf(p.business_line) !== -1);
+  }
+
+  // Rebuild contextual category chips from the division-scoped result set.
+  const cats = ['all'].concat(Array.from(new Set(items.map((p) => p.category_id).filter(Boolean))));
+  if (cats.indexOf(catalogCategory) === -1) catalogCategory = 'all';
+  catBar.innerHTML = '';
+  cats.forEach((cid) => {
+    const chip = el('button', 'chip' + (catalogCategory === cid ? ' active' : ''), cid === 'all' ? 'All categories' : categoryLabel(cid));
+    chip.addEventListener('click', () => { catalogCategory = cid; renderCatalogResults(); });
+    catBar.appendChild(chip);
+  });
+
+  if (catalogCategory !== 'all') items = items.filter((p) => p.category_id === catalogCategory);
+
+  if (catalogQuery) {
+    const q = catalogQuery.toLowerCase();
+    items = items.filter((p) => p.name.toLowerCase().indexOf(q) !== -1 || (p.sku || '').toLowerCase().indexOf(q) !== -1);
+  }
+
+  if (catalogSort === 'price_asc') items.sort((a, b) => (a.price == null) - (b.price == null) || (Number(a.price || 0) - Number(b.price || 0)));
+  else if (catalogSort === 'price_desc') items.sort((a, b) => (a.price == null) - (b.price == null) || (Number(b.price || 0) - Number(a.price || 0)));
+  else if (catalogSort === 'name_asc') items.sort((a, b) => a.name.localeCompare(b.name));
+  else if (catalogSort === 'name_desc') items.sort((a, b) => b.name.localeCompare(a.name));
+
+  grid.innerHTML = '';
+  if (!items.length) grid.appendChild(el('p', 'muted', 'No products match your filters.'));
+  items.forEach((p) => grid.appendChild(productCard(p)));
+
+  renderProductCartSummary(summary);
+}
+
+function renderProductCartSummary(summaryEl) {
+  summaryEl.innerHTML = '';
+  if (productCart.length === 0) { summaryEl.classList.add('hidden'); return; }
+  summaryEl.classList.remove('hidden');
+  const info = el('div');
+  info.appendChild(el('span', null, productCartCount() + (productCartCount() === 1 ? ' item' : ' items')));
+  info.appendChild(el('span', 'product-cart-total', inr(productCartTotal())));
+  summaryEl.appendChild(info);
+  const btn = el('button', 'btn small', 'View product cart');
+  btn.addEventListener('click', openProductCart);
+  summaryEl.appendChild(btn);
+}
+
+function refreshProductCartUI() {
+  const summary = $('view-divisions').querySelector('.product-cart-summary');
+  if (summary) renderProductCartSummary(summary);
 }
 
 function renderCorporatePanel() {
@@ -514,20 +680,151 @@ function renderCorporatePanel() {
   return panel;
 }
 
-async function loadDivisionProducts(container, division) {
-  setLoading(container, 'Loading products…');
-  try {
-    const data = await api('/products');
-    let items = data.items || [];
-    if (division && division.business_lines.length) {
-      items = items.filter((p) => division.business_lines.indexOf(p.business_line) !== -1);
-    }
-    container.innerHTML = '';
-    if (!items.length) container.appendChild(el('p', 'muted', 'No products in this division yet.'));
-    items.forEach((p) => container.appendChild(productCard(p)));
-  } catch (e) {
-    errorBox(container, 'Could not load products: ' + e.message, () => loadDivisionProducts(container, division));
+function openProductDetail(p) {
+  const panel = $('product-panel');
+  panel.innerHTML = '';
+  const inner = el('div', 'sheet-inner');
+
+  const head = el('div', 'product-detail-head');
+  const img = el('div', 'product-img large');
+  img.textContent = businessIcon(p.business_line);
+  head.appendChild(img);
+  const info = el('div');
+  info.appendChild(el('h2', null, p.name));
+  const div = divisionById(divisionForBusinessLine(p.business_line));
+  info.appendChild(el('div', 'muted', (div ? div.name : 'General') + (p.category_id ? ' · ' + categoryLabel(p.category_id) : '')));
+  info.appendChild(el('div', 'product-price', priceLabel(p)));
+  info.appendChild(stockBadge(p));
+  head.appendChild(info);
+  inner.appendChild(head);
+
+  if (p.description) inner.appendChild(el('p', 'product-desc', p.description));
+
+  const meta = el('div', 'product-detail-meta');
+  meta.appendChild(el('div', 'muted', 'SKU: ' + (p.sku || '—')));
+  if (p.unit) meta.appendChild(el('div', 'muted', 'Unit: ' + p.unit));
+  inner.appendChild(meta);
+
+  let qty = 1;
+  const qtyRow = el('div', 'qty-row');
+  const minus = el('button', 'btn ghost', '−');
+  const plus = el('button', 'btn', '+');
+  const qtyLabel = el('span', 'qty-label', '1');
+  minus.addEventListener('click', () => { if (qty > 1) { qty -= 1; qtyLabel.textContent = String(qty); } });
+  plus.addEventListener('click', () => { if (p.stock == null || qty < p.stock) { qty += 1; qtyLabel.textContent = String(qty); } });
+  qtyRow.appendChild(el('span', 'muted', 'Quantity'));
+  qtyRow.appendChild(minus);
+  qtyRow.appendChild(qtyLabel);
+  qtyRow.appendChild(plus);
+  inner.appendChild(qtyRow);
+
+  const purchasable = (p.stock == null || p.stock > 0) && p.price != null;
+  const actions = el('div', 'product-detail-actions');
+  const add = el('button', 'btn', 'Add to Cart');
+  add.disabled = !purchasable;
+  add.addEventListener('click', () => { addProductToCart(p, qty); panel.classList.add('hidden'); });
+  const buy = el('button', 'btn primary', 'Buy Now');
+  buy.disabled = !purchasable;
+  buy.addEventListener('click', () => { addProductToCart(p, qty); panel.classList.add('hidden'); openProductCart(); });
+  actions.appendChild(add);
+  actions.appendChild(buy);
+  inner.appendChild(actions);
+
+  const close = el('button', 'btn ghost wide', 'Close');
+  close.addEventListener('click', () => panel.classList.add('hidden'));
+  inner.appendChild(close);
+
+  panel.appendChild(inner);
+  panel.classList.remove('hidden');
+  panel.onclick = (e) => { if (e.target === panel) panel.classList.add('hidden'); };
+}
+
+function addProductToCart(product, qty) {
+  qty = Math.max(1, qty || 1);
+  const existing = productCart.find((c) => c.product_id === product.product_id);
+  if (existing) existing.quantity += qty;
+  else productCart.push({ product_id: product.product_id, name: product.name, price: product.price, unit: product.unit, quantity: qty });
+  renderCartBadges();
+  refreshProductCartUI();
+  toast('Added ' + product.name);
+}
+
+function openProductCart() {
+  const panel = $('product-cart-panel');
+  panel.innerHTML = '';
+  const inner = el('div', 'sheet-inner');
+  inner.appendChild(el('h2', null, 'Your product cart'));
+
+  if (productCart.length === 0) {
+    inner.appendChild(el('p', 'muted', 'Your cart is empty.'));
+    const close = el('button', 'btn ghost wide', 'Close');
+    close.addEventListener('click', () => panel.classList.add('hidden'));
+    inner.appendChild(close);
+    panel.appendChild(inner);
+    panel.classList.remove('hidden');
+    panel.onclick = (e) => { if (e.target === panel) panel.classList.add('hidden'); };
+    return;
   }
+
+  productCart.forEach((c) => {
+    const row = el('div', 'row');
+    const info = el('div');
+    info.appendChild(el('div', null, c.name));
+    info.appendChild(el('div', 'muted', inr(c.price) + (c.unit && c.unit !== 'piece' ? ' / ' + c.unit : '') + ' each'));
+    row.appendChild(info);
+    const qtyWrap = el('div', 'row');
+    const minus = el('button', 'btn ghost small', '−');
+    const plus = el('button', 'btn small', '+');
+    const label = el('span', null, String(c.quantity));
+    minus.addEventListener('click', () => { c.quantity -= 1; if (c.quantity <= 0) productCart = productCart.filter((x) => x !== c); renderCartBadges(); openProductCart(); });
+    plus.addEventListener('click', () => { c.quantity += 1; renderCartBadges(); openProductCart(); });
+    qtyWrap.appendChild(minus); qtyWrap.appendChild(label); qtyWrap.appendChild(plus);
+    row.appendChild(qtyWrap);
+    inner.appendChild(row);
+  });
+
+  const total = el('div', 'row order-total');
+  total.appendChild(el('span', null, 'Total'));
+  total.appendChild(el('span', 'price', inr(productCartTotal())));
+  inner.appendChild(total);
+
+  inner.appendChild(el('h3', 'pay-title', 'Payment method'));
+  const payWrap = el('div', 'pay-options');
+  const cod = el('button', 'pay-option' + (paymentMethod === 'cod' ? ' active' : ''), 'Cash on Delivery');
+  const upi = el('button', 'pay-option' + (paymentMethod === 'upi' ? ' active' : ''), 'UPI');
+  payWrap.appendChild(cod);
+  payWrap.appendChild(upi);
+  inner.appendChild(payWrap);
+  cod.addEventListener('click', () => { paymentMethod = 'cod'; cod.classList.add('active'); upi.classList.remove('active'); });
+  upi.addEventListener('click', () => { paymentMethod = 'upi'; upi.classList.add('active'); cod.classList.remove('active'); });
+
+  const place = el('button', 'btn primary wide', 'Place Order');
+  place.addEventListener('click', () => placeProductOrder());
+  inner.appendChild(place);
+
+  const close = el('button', 'btn ghost wide', 'Close');
+  close.addEventListener('click', () => panel.classList.add('hidden'));
+  inner.appendChild(close);
+
+  panel.appendChild(inner);
+  panel.classList.remove('hidden');
+  panel.onclick = (e) => { if (e.target === panel) panel.classList.add('hidden'); };
+}
+
+async function placeProductOrder() {
+  const items = productCart.map((c) => ({ product_id: c.product_id, name: c.name, quantity: String(c.quantity), rate: String(c.price), unit: c.unit || 'piece' }));
+  try {
+    await api('/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customer_id: currentCustomerId(), items: items, payment_method: paymentMethod })
+    });
+    productCart = [];
+    renderCartBadges();
+    $('product-cart-panel').classList.add('hidden');
+    toast('Order placed!');
+    setView('orders');
+  } catch (e) { toast(e.message); }
 }
 
 /* ================= ABOUT US ================= */
@@ -596,9 +893,9 @@ async function renderSearch(query) {
 
     if (products.length) {
       box.appendChild(el('h3', 'section-title', 'Products'));
-      const strip = el('div', 'strip');
-      products.forEach((p) => strip.appendChild(productCard(p)));
-      box.appendChild(strip);
+      const pgrid = el('div', 'product-grid');
+      products.forEach((p) => pgrid.appendChild(productCard(p)));
+      box.appendChild(pgrid);
     }
     if (restaurants.length) {
       box.appendChild(el('h3', 'section-title', 'Kitchens'));

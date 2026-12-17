@@ -141,6 +141,8 @@ class Product(Base):
     business_line = Column(String(32), nullable=True, index=True)
     description = Column(Text, nullable=False, default="")
     is_active = Column(Boolean, nullable=False, default=True)
+    price = Column(Numeric(12, 2), nullable=True)
+    stock = Column(Integer, nullable=True)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -153,6 +155,8 @@ class Product(Base):
             "business_line": self.business_line,
             "description": self.description,
             "is_active": self.is_active,
+            "price": str(self.price) if self.price is not None else None,
+            "stock": self.stock,
         }
 
 
