@@ -25,6 +25,7 @@ class PaymentMethod(str, Enum):
     BANK_TRANSFER = "bank_transfer"
     WALLET = "wallet"
     CREDIT = "credit"
+    RAZORPAY = "razorpay"
 
     @classmethod
     def from_value(cls, value: object) -> Optional["PaymentMethod"]:

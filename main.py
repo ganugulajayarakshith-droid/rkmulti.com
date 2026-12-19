@@ -32,12 +32,15 @@ first startup.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import logging
 import os
 import sys
 import time
 import urllib.parse
+import urllib.request
 import uuid
 from contextlib import asynccontextmanager
 from decimal import Decimal
@@ -57,6 +60,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from core import repositories as repos  # noqa: E402
+from core import models as m  # noqa: E402
 from core.database import get_db, get_session_factory, init_db  # noqa: E402
 from core.jwt import JWTError, create_access_token, decode_access_token  # noqa: E402
 from core.settings import get_settings  # noqa: E402
@@ -86,6 +90,7 @@ from modules.m13_billing.invoice_item import InvoiceItem  # noqa: E402
 from modules.m65_restaurant.menu_item import MenuItem  # noqa: E402
 from modules.m65_restaurant.restaurant import Restaurant  # noqa: E402
 from modules.m14_payment.payment_method import PaymentMethod  # noqa: E402
+from modules.m14_payment.payment_verification import PaymentVerification  # noqa: E402
 
 logger = logging.getLogger("commerce_platform.main")
 
@@ -258,6 +263,84 @@ def _require_bearer(db: Session, authorization: Optional[str]) -> User:
     if user is None:
         raise HTTPException(status_code=404, detail="AUTH-0005: user not found")
     return user
+
+
+def _require_admin(db: Session, authorization: Optional[str]) -> User:
+    """Require a valid bearer token whose user carries the ``admin`` role."""
+    user = _require_bearer(db, authorization)
+    if "admin" not in (user.roles or []):
+        raise HTTPException(status_code=403, detail="AUTH-0010: admin role required")
+    return user
+
+
+RAZORPAY_ORDERS_URL = "https://api.razorpay.com/v1/orders"
+
+
+def _razorpay_enabled() -> bool:
+    return bool(SETTINGS.razorpay_key_id and SETTINGS.razorpay_key_secret)
+
+
+def razorpay_signature(order_id: str, payment_id: str, secret: str) -> str:
+    """Return the Razorpay HMAC-SHA256 signature for ``order_id|payment_id``."""
+    return PaymentVerification.sign(f"{order_id}|{payment_id}", secret)
+
+
+def razorpay_verify_signature(order_id: str, payment_id: str, signature: str, secret: str) -> bool:
+    """Verify a Razorpay payment signature (constant-time comparison)."""
+    return PaymentVerification.verify_signature(f"{order_id}|{payment_id}", signature, secret)
+
+
+def _razorpay_create_order(amount_paise: int, receipt: str) -> Dict[str, Any]:
+    """Create a Razorpay order, or return a mock when keys are absent/unusable."""
+    if not _razorpay_enabled():
+        return {
+            "id": f"order_mock_{uuid.uuid4().hex[:12]}",
+            "amount": amount_paise,
+            "currency": "INR",
+            "key": "",
+            "mock": True,
+        }
+    auth = base64.b64encode(
+        f"{SETTINGS.razorpay_key_id}:{SETTINGS.razorpay_key_secret}".encode("utf-8")
+    ).decode("ascii")
+    payload = json.dumps(
+        {"amount": amount_paise, "currency": "INR", "receipt": receipt}
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        RAZORPAY_ORDERS_URL,
+        data=payload,
+        method="POST",
+        headers={"Authorization": f"Basic {auth}", "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return {
+            "id": data["id"],
+            "amount": int(data["amount"]),
+            "currency": data["currency"],
+            "key": SETTINGS.razorpay_key_id,
+            "mock": False,
+        }
+    except Exception as exc:  # noqa: BLE001 - graceful fallback to mock
+        logger.warning("Razorpay order creation failed; falling back to mock: %s", exc)
+        return {
+            "id": f"order_mock_{uuid.uuid4().hex[:12]}",
+            "amount": amount_paise,
+            "currency": "INR",
+            "key": "",
+            "mock": True,
+            "fallback": True,
+        }
+
+
+def _razorpay_verify(order_id: str, payment_id: str, signature: str) -> bool:
+    """Verify a Razorpay signature; in mock mode (no keys) accept it."""
+    if not signature:
+        return False
+    if not _razorpay_enabled():
+        return True
+    return razorpay_verify_signature(order_id, payment_id, signature, SETTINGS.razorpay_key_secret)
 
 
 def _issue_session(db: Session, user: User) -> Dict[str, Any]:
@@ -445,6 +528,32 @@ class PaymentStatusRequest(BaseModel):
     status: str
 
 
+class RazorpayOrderRequest(BaseModel):
+    order_id: str
+
+
+class RazorpayVerifyRequest(BaseModel):
+    order_id: str
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
+
+class B2BEnquiryCreateRequest(BaseModel):
+    name: str = Field(min_length=1)
+    company: str = ""
+    email: str = ""
+    phone: str = ""
+    enquiry_type: str = "bulk"  # bulk | credit
+    message: str = ""
+    items: Optional[List[Dict[str, Any]]] = None
+    order_id: Optional[str] = None
+
+
+class B2BEnquiryUpdateRequest(BaseModel):
+    status: str
+
+
 class WeighingRequest(BaseModel):
     item_ref: str
     ordered_quantity: Decimal
@@ -526,6 +635,20 @@ def _seed(db: Session) -> Dict[str, Any]:
                 phone="9000000001",
                 hashed_password=_hash_password("kitchen123"),
                 roles=["vendor", "kitchen"],
+            )
+        )
+        summary["users"] += 1
+
+    # Admin demo login (idempotent — powers the protected seller/admin panel).
+    if user_repo.find_by_username("admin") is None:
+        user_repo.add(
+            User(
+                "usr_admin",
+                "admin",
+                email="admin@commerce.local",
+                phone="9000000002",
+                hashed_password=_hash_password("admin123"),
+                roles=["admin"],
             )
         )
         summary["users"] += 1
@@ -877,7 +1000,8 @@ def get_product(product_id: str, db: Session = Depends(get_db)) -> Dict[str, Any
 
 
 @router.post("/products", status_code=201)
-def create_product(req: ProductCreateRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def create_product(req: ProductCreateRequest, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    _require_admin(db, authorization)
     try:
         product = Product(
             req.product_id,
@@ -898,7 +1022,8 @@ def create_product(req: ProductCreateRequest, db: Session = Depends(get_db)) -> 
 
 
 @router.patch("/products/{product_id}")
-def update_product(product_id: str, req: ProductUpdateRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def update_product(product_id: str, req: ProductUpdateRequest, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    _require_admin(db, authorization)
     repo = repos.ProductRepository(db)
     changes = req.model_dump(exclude_unset=True)
     if changes.get("business_line") is not None:
@@ -913,7 +1038,8 @@ def update_product(product_id: str, req: ProductUpdateRequest, db: Session = Dep
 
 
 @router.delete("/products/{product_id}")
-def delete_product(product_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def delete_product(product_id: str, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    _require_admin(db, authorization)
     if not repos.ProductRepository(db).remove(product_id):
         raise HTTPException(status_code=404, detail=f"PRD-0004: unknown product {product_id!r}")
     return {"deleted": True, "product_id": product_id}
@@ -1138,7 +1264,8 @@ def get_order(order_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
 
 
 @router.patch("/orders/{order_id}/status")
-def update_order_status(order_id: str, req: OrderStatusRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def update_order_status(order_id: str, req: OrderStatusRequest, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    _require_admin(db, authorization)
     repo = repos.OrderRepository(db)
     order = repo.get(order_id)
     if order is None:
@@ -1168,6 +1295,121 @@ def update_payment_status(order_id: str, req: PaymentStatusRequest, db: Session 
     order.payment_status = status
     repo.save(order)
     return _order_dict(order)
+
+
+# ---------------------------------------------------------------------------
+# Payments (M14) — Razorpay order creation + signature verification
+# ---------------------------------------------------------------------------
+@router.post("/payments/razorpay/order")
+def create_razorpay_order(req: RazorpayOrderRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    order = repos.OrderRepository(db).get(req.order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail=f"ORD-0003: unknown order {req.order_id!r}")
+    amount_paise = int((order.total() * 100).to_integral_value())
+    rz = _razorpay_create_order(amount_paise, req.order_id)
+    payment = m.Payment(
+        payment_id=f"pay_{uuid.uuid4().hex[:12]}",
+        order_id=order.order_id,
+        amount=order.total(),
+        method=order.payment_method,
+        status="pending",
+        provider="razorpay",
+        provider_order_id=rz["id"],
+        created_at=time.time(),
+    )
+    repos.PaymentRepository(db).add(payment)
+    order.payment_reference = rz["id"]
+    repos.OrderRepository(db).save(order)
+    return {
+        "order_id": order.order_id,
+        "amount": str(order.total()),
+        "amount_paise": amount_paise,
+        "razorpay_order_id": rz["id"],
+        "currency": rz["currency"],
+        "key": rz["key"],
+        "mock": rz["mock"],
+        "payment_id": payment.payment_id,
+    }
+
+
+@router.post("/payments/razorpay/verify")
+def verify_razorpay_payment(req: RazorpayVerifyRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    order = repos.OrderRepository(db).get(req.order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail=f"ORD-0003: unknown order {req.order_id!r}")
+    payment = repos.PaymentRepository(db).get_by_provider_order_id(req.razorpay_order_id)
+    if payment is None:
+        raise HTTPException(status_code=404, detail=f"PAY-0004: unknown razorpay order {req.razorpay_order_id!r}")
+    if _razorpay_verify(req.razorpay_order_id, req.razorpay_payment_id, req.razorpay_signature):
+        repos.PaymentRepository(db).mark_status(
+            payment.payment_id, "success", provider_payment_id=req.razorpay_payment_id
+        )
+        order.payment_status = "success"
+        order.payment_reference = req.razorpay_payment_id
+        repos.OrderRepository(db).save(order)
+        return {"verified": True, "order_id": order.order_id, "payment_status": "success"}
+    repos.PaymentRepository(db).mark_status(payment.payment_id, "failed")
+    order.payment_status = "failed"
+    repos.OrderRepository(db).save(order)
+    raise HTTPException(status_code=400, detail="PAY-0005: invalid razorpay signature")
+
+
+# ---------------------------------------------------------------------------
+# B2B Enquiries (Corporate Trading) — bulk enquiry / credit request
+# ---------------------------------------------------------------------------
+@router.post("/enquiries", status_code=201)
+def create_enquiry(req: B2BEnquiryCreateRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    if req.enquiry_type not in {"bulk", "credit"}:
+        raise HTTPException(status_code=400, detail="ENQ-0001: enquiry_type must be 'bulk' or 'credit'")
+    enquiry = m.B2BEnquiry(
+        enquiry_id=f"enq_{uuid.uuid4().hex[:12]}",
+        name=req.name.strip(),
+        company=req.company.strip(),
+        email=req.email.strip(),
+        phone=req.phone.strip(),
+        enquiry_type=req.enquiry_type,
+        message=req.message.strip(),
+        items=list(req.items or []),
+        order_id=req.order_id,
+        status="new",
+        created_at=time.time(),
+    )
+    repos.B2BEnquiryRepository(db).add(enquiry)
+    # Tie credit requests to their order by flipping the order to credit terms.
+    if req.enquiry_type == "credit" and req.order_id:
+        order = repos.OrderRepository(db).get(req.order_id)
+        if order is not None:
+            order.payment_method = PaymentMethod.CREDIT.value
+            repos.OrderRepository(db).save(order)
+    return enquiry.to_dict()
+
+
+@router.get("/admin/enquiries")
+def list_admin_enquiries(authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    _require_admin(db, authorization)
+    items = repos.B2BEnquiryRepository(db).list()
+    return {"items": [e.to_dict() for e in items], "count": len(items)}
+
+
+@router.patch("/admin/enquiries/{enquiry_id}")
+def update_enquiry(enquiry_id: str, req: B2BEnquiryUpdateRequest, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    _require_admin(db, authorization)
+    if req.status not in {"new", "reviewed", "approved", "declined"}:
+        raise HTTPException(status_code=400, detail="ENQ-0002: invalid enquiry status")
+    updated = repos.B2BEnquiryRepository(db).update_status(enquiry_id, req.status)
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"ENQ-0003: unknown enquiry {enquiry_id!r}")
+    return updated.to_dict()
+
+
+# ---------------------------------------------------------------------------
+# Admin / Seller panel (role-protected)
+# ---------------------------------------------------------------------------
+@router.get("/admin/orders")
+def list_admin_orders(authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    _require_admin(db, authorization)
+    result = repos.OrderRepository(db).list()
+    return {"items": [_order_dict(o) for o in result], "count": len(result)}
 
 
 # ---------------------------------------------------------------------------

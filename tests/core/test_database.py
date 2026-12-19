@@ -14,6 +14,7 @@ from modules.m05_catalog.product import Product
 
 EXPECTED_TABLES = {
     "analytics_entries",
+    "b2b_enquiries",
     "bills",
     "branch_metrics",
     "cart_items",
@@ -33,6 +34,7 @@ EXPECTED_TABLES = {
     "menu_items",
     "order_items",
     "orders",
+    "payments",
     "products",
     "restaurants",
     "service_areas",

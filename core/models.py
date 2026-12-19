@@ -329,6 +329,68 @@ class OrderItem(Base):
         }
 
 
+class Payment(Base):
+    """M14 — persisted payment record (COD / Razorpay / credit)."""
+
+    __tablename__ = "payments"
+
+    payment_id = Column(String(64), primary_key=True)
+    order_id = Column(String(64), nullable=True, index=True)
+    amount = Column(Numeric(20, 2), nullable=False, default=0)
+    method = Column(String(32), nullable=False, default="cod")
+    status = Column(String(32), nullable=False, default="pending")
+    provider = Column(String(32), nullable=False, default="mock")
+    provider_order_id = Column(String(255), nullable=True, index=True)
+    provider_payment_id = Column(String(255), nullable=True)
+    created_at = Column(Float, nullable=False, default=0.0)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "payment_id": self.payment_id,
+            "order_id": self.order_id,
+            "amount": _money(self.amount),
+            "method": self.method,
+            "status": self.status,
+            "provider": self.provider,
+            "provider_order_id": self.provider_order_id,
+            "provider_payment_id": self.provider_payment_id,
+            "created_at": self.created_at,
+        }
+
+
+class B2BEnquiry(Base):
+    """M04/M12 — persisted Corporate Trading bulk enquiry / credit request."""
+
+    __tablename__ = "b2b_enquiries"
+
+    enquiry_id = Column(String(64), primary_key=True)
+    name = Column(String(255), nullable=False)
+    company = Column(String(255), nullable=False, default="")
+    email = Column(String(255), nullable=False, default="")
+    phone = Column(String(32), nullable=False, default="")
+    enquiry_type = Column(String(16), nullable=False, default="bulk")  # bulk | credit
+    message = Column(Text, nullable=False, default="")
+    items = Column(JSON, nullable=False, default=list)
+    order_id = Column(String(64), nullable=True, index=True)
+    status = Column(String(16), nullable=False, default="new")
+    created_at = Column(Float, nullable=False, default=0.0)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "enquiry_id": self.enquiry_id,
+            "name": self.name,
+            "company": self.company,
+            "email": self.email,
+            "phone": self.phone,
+            "enquiry_type": self.enquiry_type,
+            "message": self.message,
+            "items": self.items or [],
+            "order_id": self.order_id,
+            "status": self.status,
+            "created_at": self.created_at,
+        }
+
+
 class Weighing(Base):
     """M10 — persisted weighing event (ordered vs actual weight)."""
 
@@ -803,6 +865,8 @@ ALL_MODELS: List[type] = [
     CartItem,
     Order,
     OrderItem,
+    Payment,
+    B2BEnquiry,
     Weighing,
     WeightRecord,
     Bill,

@@ -72,6 +72,8 @@ class Settings:
     app_port: int = 8000
     cors_origins: List[str] = field(default_factory=lambda: ["*"])
     database_echo: bool = False
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
 
     def missing_required_keys(self) -> List[str]:
         """Return the required configuration keys that are unset/empty."""
@@ -99,6 +101,8 @@ class Settings:
             "app_port": self.app_port,
             "cors_origins": self.cors_origins,
             "database_echo": self.database_echo,
+            "razorpay_key_id": self.razorpay_key_id or "",
+            "razorpay_key_secret": "***" if self.razorpay_key_secret else "",
         }
 
 
@@ -122,6 +126,8 @@ def get_settings() -> Settings:
         cors_origins=_to_list(env.get("CORS_ORIGINS"), ["*"]),
         database_echo=env.get("DATABASE_ECHO", "false").strip().lower()
         in {"1", "true", "yes", "on"},
+        razorpay_key_id=env.get("RAZORPAY_KEY_ID", "").strip(),
+        razorpay_key_secret=env.get("RAZORPAY_KEY_SECRET", "").strip(),
     )
 
 

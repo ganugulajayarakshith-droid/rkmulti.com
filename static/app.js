@@ -110,6 +110,7 @@ let serverCartId = localStorage.getItem('rkmulti_cart_id') || null;
 let addresses = [];
 let selectedAddressId = null;
 let authMode = 'login';
+let adminTab = 'products';
 
 // Auth/session state (persisted in localStorage for the demo PWA).
 let session = loadSession();
@@ -154,6 +155,18 @@ async function api(path, options) {
     throw new Error(detail);
   }
   return res.json();
+}
+
+function authHeaders(extra) {
+  const headers = Object.assign({}, extra || {});
+  if (session && session.token) headers['Authorization'] = 'Bearer ' + session.token;
+  return headers;
+}
+
+async function adminApi(path, options) {
+  options = options || {};
+  options.headers = authHeaders(options.headers);
+  return api(path, options);
 }
 
 function toast(message) {
@@ -204,6 +217,11 @@ function setView(view, arg) {
     toast('Login as a vendor/kitchen to manage orders');
     return;
   }
+  if (view === 'admin' && !hasRole('admin')) {
+    openAuthPanel();
+    toast('Login as an admin to open the seller panel');
+    return;
+  }
   if (view === 'account') { openAuthPanel(); return; }
   if (view === 'cart') { openProductCart(); return; }
 
@@ -221,6 +239,7 @@ function setView(view, arg) {
   else if (view === 'shop') refreshCustomer();
   else if (view === 'orders') { loadOrderHistory(); startOrdersPolling(); }
   else if (view === 'kitchen') refreshKitchen();
+  else if (view === 'admin') refreshAdmin();
   else if (view === 'search') renderSearch(arg);
 
   window.scrollTo(0, 0);
@@ -248,9 +267,12 @@ if (searchInput) searchInput.addEventListener('keydown', (e) => { if (e.key === 
 function renderAuthChip() {
   const chip = $('auth-chip');
   if (!chip) return;
+  document.querySelectorAll('.admin-only').forEach((n) => n.classList.toggle('hidden', !hasRole('admin')));
   if (isLoggedIn()) {
     const user = session.user;
-    const roleLabel = (hasRole('vendor') || hasRole('kitchen')) ? 'Kitchen' : 'Customer';
+    let roleLabel = 'Customer';
+    if (hasRole('admin')) roleLabel = 'Admin';
+    else if (hasRole('vendor') || hasRole('kitchen')) roleLabel = 'Kitchen';
     chip.textContent = user.username + ' · ' + roleLabel;
     chip.classList.add('logged-in');
   } else {
@@ -355,10 +377,13 @@ function renderAuthForm(inner, panel) {
   const quickRow = el('div', 'row');
   const qCustomer = el('button', 'btn outline', 'Customer');
   const qKitchen = el('button', 'btn outline', 'Kitchen');
+  const qAdmin = el('button', 'btn outline', 'Admin');
   qCustomer.addEventListener('click', () => doQuickLogin('customer').then(() => panel.classList.add('hidden')).catch((e) => toast(e.message)));
   qKitchen.addEventListener('click', () => doQuickLogin('kitchen').then(() => panel.classList.add('hidden')).catch((e) => toast(e.message)));
+  qAdmin.addEventListener('click', () => doLogin({ username: 'admin', password: 'admin123' }).then(() => panel.classList.add('hidden')).catch((e) => toast(e.message)));
   quickRow.appendChild(qCustomer);
   quickRow.appendChild(qKitchen);
+  quickRow.appendChild(qAdmin);
   inner.appendChild(quickRow);
 
   const close = el('button', 'btn ghost wide', 'Close');
@@ -716,6 +741,44 @@ function renderCorporatePanel() {
   });
   panel.appendChild(perks);
 
+  const formWrap = el('div', 'cta-band');
+  formWrap.appendChild(el('h3', null, 'Submit a bulk enquiry / credit request'));
+  const form = el('div', 'auth-form');
+  const nameInput = el('input', 'input'); nameInput.placeholder = 'Your name *';
+  const companyInput = el('input', 'input'); companyInput.placeholder = 'Company (optional)';
+  const phoneInput = el('input', 'input'); phoneInput.placeholder = 'Phone (optional)';
+  const emailInput = el('input', 'input'); emailInput.placeholder = 'Email (optional)';
+  const typeSelect = el('select', 'input');
+  [['bulk', 'Bulk supply enquiry'], ['credit', 'Credit / payment terms request']].forEach(([val, label]) => {
+    const opt = el('option', null, label); opt.value = val; typeSelect.appendChild(opt);
+  });
+  const msgInput = el('textarea', 'input'); msgInput.placeholder = 'Tell us what you need (products, volumes, schedule)…'; msgInput.rows = 3;
+  const submit = el('button', 'btn primary wide', 'Send enquiry');
+  form.appendChild(nameInput); form.appendChild(companyInput); form.appendChild(phoneInput);
+  form.appendChild(emailInput); form.appendChild(typeSelect); form.appendChild(msgInput); form.appendChild(submit);
+  submit.addEventListener('click', async () => {
+    const name = nameInput.value.trim();
+    if (!name) { toast('Enter your name'); return; }
+    try {
+      const data = await api('/enquiries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name,
+          company: companyInput.value.trim(),
+          phone: phoneInput.value.trim(),
+          email: emailInput.value.trim(),
+          enquiry_type: typeSelect.value,
+          message: msgInput.value.trim()
+        })
+      });
+      form.remove();
+      formWrap.appendChild(el('p', 'muted', 'Thanks! Your ' + (data.enquiry_type === 'credit' ? 'credit request' : 'enquiry') + ' has been received.'));
+    } catch (e) { toast(e.message); }
+  });
+  formWrap.appendChild(form);
+  panel.appendChild(formWrap);
+
   const ctaRow = el('div', 'hero-cta');
   const bulk = el('a', 'btn', '📧 Bulk enquiry');
   bulk.href = 'mailto:sales@rkmulti.com?subject=Corporate%20Bulk%20Enquiry';
@@ -959,11 +1022,14 @@ function renderProductCartSheet() {
   const payWrap = el('div', 'pay-options');
   const cod = el('button', 'pay-option' + (paymentMethod === 'cod' ? ' active' : ''), 'Cash on Delivery');
   const upi = el('button', 'pay-option' + (paymentMethod === 'upi' ? ' active' : ''), 'UPI');
+  const rzp = el('button', 'pay-option' + (paymentMethod === 'razorpay' ? ' active' : ''), 'Pay Online');
   payWrap.appendChild(cod);
   payWrap.appendChild(upi);
+  payWrap.appendChild(rzp);
   inner.appendChild(payWrap);
-  cod.addEventListener('click', () => { paymentMethod = 'cod'; cod.classList.add('active'); upi.classList.remove('active'); });
-  upi.addEventListener('click', () => { paymentMethod = 'upi'; upi.classList.add('active'); cod.classList.remove('active'); });
+  cod.addEventListener('click', () => { paymentMethod = 'cod'; cod.classList.add('active'); upi.classList.remove('active'); rzp.classList.remove('active'); });
+  upi.addEventListener('click', () => { paymentMethod = 'upi'; upi.classList.add('active'); cod.classList.remove('active'); rzp.classList.remove('active'); });
+  rzp.addEventListener('click', () => { paymentMethod = 'razorpay'; rzp.classList.add('active'); cod.classList.remove('active'); upi.classList.remove('active'); });
 
   const place = el('button', 'btn primary wide', 'Place Order');
   place.addEventListener('click', () => placeProductOrder());
@@ -1051,6 +1117,45 @@ function renderAddressForm(section) {
   section.appendChild(form);
 }
 
+function clearLocalCart() {
+  if (serverCartId) {
+    try { api('/cart/' + encodeURIComponent(serverCartId), { method: 'DELETE' }); } catch (e) {}
+  }
+  serverCartId = null;
+  try { localStorage.removeItem('rkmulti_cart_id'); } catch (e) {}
+  productCart = [];
+  selectedAddressId = null;
+  renderCartBadges();
+  refreshProductCartUI();
+}
+
+async function completeRazorpayPayment(order) {
+  const rz = await api('/payments/razorpay/order', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ order_id: order.order_id })
+  });
+  if (rz.mock) {
+    const verified = await api('/payments/razorpay/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order_id: order.order_id,
+        razorpay_order_id: rz.razorpay_order_id,
+        razorpay_payment_id: 'pay_mock_' + String(order.order_id).slice(0, 8),
+        razorpay_signature: 'mock-signature'
+      })
+    });
+    if (!verified.verified) { toast('Payment verification failed'); return; }
+    clearLocalCart();
+    $('product-cart-panel').classList.add('hidden');
+    toast('Paid online · Order #' + String(order.order_id).slice(0, 8) + ' placed!');
+    setView('orders');
+  } else {
+    toast('Opening Razorpay checkout…');
+  }
+}
+
 async function placeProductOrder() {
   if (productCart.length === 0) { toast('Your cart is empty'); return; }
   if (!selectedAddressId) { toast('Please select or add a delivery address'); return; }
@@ -1061,15 +1166,8 @@ async function placeProductOrder() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ customer_id: currentCustomerId(), items: items, payment_method: paymentMethod, address_id: selectedAddressId })
     });
-    if (serverCartId) {
-      try { await api('/cart/' + encodeURIComponent(serverCartId), { method: 'DELETE' }); } catch (e) {}
-    }
-    serverCartId = null;
-    try { localStorage.removeItem('rkmulti_cart_id'); } catch (e) {}
-    productCart = [];
-    selectedAddressId = null;
-    renderCartBadges();
-    refreshProductCartUI();
+    if (paymentMethod === 'razorpay') { await completeRazorpayPayment(order); return; }
+    clearLocalCart();
     $('product-cart-panel').classList.add('hidden');
     toast('Order #' + String(order.order_id).slice(0, 8) + ' placed!');
     setView('orders');
@@ -1582,6 +1680,193 @@ async function loadKitchenMenu(restaurantId) {
     });
   } catch (e) {
     errorBox(box, 'Could not load menu: ' + e.message, () => loadKitchenMenu(restaurantId));
+  }
+}
+
+/* ================= ADMIN / SELLER PANEL ================= */
+
+function refreshAdmin() {
+  renderAdminPanel();
+}
+
+function renderAdminPanel() {
+  const box = $('admin-panel');
+  box.innerHTML = '';
+  box.appendChild(el('h2', 'section-title', 'Admin / Seller Panel'));
+
+  const tabs = el('div', 'filter-bar');
+  [['products', 'Products & Stock'], ['orders', 'Orders'], ['enquiries', 'B2B Enquiries']].forEach(([id, label]) => {
+    const chip = el('button', 'chip' + (adminTab === id ? ' active' : ''), label);
+    chip.addEventListener('click', () => { adminTab = id; renderAdminPanel(); });
+    tabs.appendChild(chip);
+  });
+  box.appendChild(tabs);
+
+  const content = el('div', 'admin-content');
+  box.appendChild(content);
+  if (adminTab === 'products') loadAdminProducts(content);
+  else if (adminTab === 'orders') loadAdminOrders(content);
+  else loadAdminEnquiries(content);
+}
+
+async function loadAdminProducts(box) {
+  setLoading(box, 'Loading products…');
+  try {
+    const data = await api('/products');
+    box.innerHTML = '';
+    const items = data.items || [];
+    if (!items.length) { box.appendChild(el('p', 'muted', 'No products yet.')); return; }
+    items.forEach((p) => {
+      const row = el('div', 'card admin-row');
+      const info = el('div', 'admin-row-info');
+      info.appendChild(el('div', null, p.name));
+      info.appendChild(el('div', 'muted', (p.sku || '—') + ' · ₹' + (p.price == null ? '—' : p.price) + ' · stock ' + (p.stock == null ? '—' : p.stock)));
+      row.appendChild(info);
+
+      const controls = el('div', 'qty-wrap');
+      const minus = el('button', 'btn ghost small', '−');
+      const plus = el('button', 'btn small', '+');
+      const stockLabel = el('span', 'qty-label', String(p.stock == null ? 0 : p.stock));
+      minus.addEventListener('click', () => adminSetStock(p, (p.stock || 0) - 1));
+      plus.addEventListener('click', () => adminSetStock(p, (p.stock || 0) + 1));
+      controls.appendChild(minus); controls.appendChild(stockLabel); controls.appendChild(plus);
+      row.appendChild(controls);
+
+      const priceInput = el('input', 'input admin-price');
+      priceInput.type = 'number'; priceInput.step = '0.01'; priceInput.value = p.price == null ? '' : p.price;
+      priceInput.addEventListener('change', () => adminSetPrice(p, priceInput.value));
+      row.appendChild(priceInput);
+
+      const toggle = el('button', 'btn ghost small', p.is_active ? 'Active' : 'Inactive');
+      toggle.addEventListener('click', () => adminToggleActive(p));
+      row.appendChild(toggle);
+
+      box.appendChild(row);
+    });
+  } catch (e) {
+    errorBox(box, 'Could not load products: ' + e.message, () => loadAdminProducts(box));
+  }
+}
+
+async function adminSetStock(p, stock) {
+  if (stock < 0) stock = 0;
+  try {
+    await adminApi('/products/' + encodeURIComponent(p.product_id), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stock: stock })
+    });
+    p.stock = stock;
+    toast(p.name + ' stock → ' + stock);
+  } catch (e) { toast(e.message); }
+}
+
+async function adminSetPrice(p, price) {
+  try {
+    await adminApi('/products/' + encodeURIComponent(p.product_id), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ price: price })
+    });
+    p.price = price;
+    toast(p.name + ' price updated');
+  } catch (e) { toast(e.message); }
+}
+
+async function adminToggleActive(p) {
+  try {
+    await adminApi('/products/' + encodeURIComponent(p.product_id), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_active: !p.is_active })
+    });
+    p.is_active = !p.is_active;
+    toast(p.name + (p.is_active ? ' active' : ' inactive'));
+  } catch (e) { toast(e.message); }
+}
+
+async function loadAdminOrders(box) {
+  setLoading(box, 'Loading orders…');
+  try {
+    const data = await adminApi('/admin/orders');
+    box.innerHTML = '';
+    const items = data.items || [];
+    if (!items.length) { box.appendChild(el('p', 'muted', 'No orders yet.')); return; }
+    const statuses = ['draft', 'confirmed', 'processing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'];
+    const labels = { draft: 'Draft', confirmed: 'Confirmed', processing: 'Processing', ready: 'Ready', out_for_delivery: 'Out for Delivery', delivered: 'Delivered', cancelled: 'Cancelled' };
+    items.forEach((o) => {
+      const card = el('div', 'card admin-order');
+      const head = el('div', 'card-head');
+      head.appendChild(el('h3', null, '#' + String(o.order_id).slice(0, 8) + ' · ' + o.customer_id));
+      head.appendChild(el('span', 'badge stage', labels[o.status] || o.status.toUpperCase()));
+      card.appendChild(head);
+      card.appendChild(el('div', 'muted', '₹' + o.total + ' · ' + o.payment_method + ' / ' + o.payment_status));
+      if (o.delivery_address_text) card.appendChild(el('div', 'muted', '📍 ' + o.delivery_address_text));
+      const select = el('select', 'input');
+      statuses.forEach((s) => {
+        const opt = el('option', null, labels[s]);
+        opt.value = s;
+        if (s === o.status) opt.selected = true;
+        select.appendChild(opt);
+      });
+      select.addEventListener('change', async () => {
+        try {
+          await adminApi('/orders/' + encodeURIComponent(o.order_id) + '/status', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: select.value })
+          });
+          o.status = select.value;
+          toast('Order #' + String(o.order_id).slice(0, 8) + ' → ' + labels[select.value]);
+        } catch (e) { toast(e.message); }
+      });
+      card.appendChild(select);
+      box.appendChild(card);
+    });
+  } catch (e) {
+    errorBox(box, 'Could not load orders: ' + e.message, () => loadAdminOrders(box));
+  }
+}
+
+async function loadAdminEnquiries(box) {
+  setLoading(box, 'Loading enquiries…');
+  try {
+    const data = await adminApi('/admin/enquiries');
+    box.innerHTML = '';
+    const items = data.items || [];
+    if (!items.length) { box.appendChild(el('p', 'muted', 'No B2B enquiries yet.')); return; }
+    items.forEach((enq) => {
+      const card = el('div', 'card admin-enquiry');
+      const head = el('div', 'card-head');
+      head.appendChild(el('h3', null, enq.name + (enq.company ? ' · ' + enq.company : '')));
+      head.appendChild(el('span', 'badge stage', enq.status.toUpperCase()));
+      card.appendChild(head);
+      card.appendChild(el('div', 'muted', (enq.enquiry_type === 'credit' ? 'Credit request' : 'Bulk enquiry') + (enq.phone ? ' · ' + enq.phone : '') + (enq.email ? ' · ' + enq.email : '')));
+      if (enq.message) card.appendChild(el('p', null, enq.message));
+      if (enq.order_id) card.appendChild(el('div', 'muted', 'Order: ' + enq.order_id));
+      const select = el('select', 'input');
+      ['new', 'reviewed', 'approved', 'declined'].forEach((s) => {
+        const opt = el('option', null, s);
+        opt.value = s;
+        if (s === enq.status) opt.selected = true;
+        select.appendChild(opt);
+      });
+      select.addEventListener('change', async () => {
+        try {
+          await adminApi('/admin/enquiries/' + encodeURIComponent(enq.enquiry_id), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: select.value })
+          });
+          enq.status = select.value;
+          toast('Enquiry marked ' + select.value);
+        } catch (e) { toast(e.message); }
+      });
+      card.appendChild(select);
+      box.appendChild(card);
+    });
+  } catch (e) {
+    errorBox(box, 'Could not load enquiries: ' + e.message, () => loadAdminEnquiries(box));
   }
 }
 

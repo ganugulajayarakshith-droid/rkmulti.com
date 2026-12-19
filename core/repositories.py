@@ -811,6 +811,84 @@ class BillRepository:
 
 
 # ---------------------------------------------------------------------------
+# M14 Payment
+# ---------------------------------------------------------------------------
+class PaymentRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def add(self, payment: m.Payment) -> m.Payment:
+        self.session.add(payment)
+        self.session.commit()
+        return payment
+
+    def get(self, payment_id: str) -> Optional[m.Payment]:
+        return self.session.get(m.Payment, payment_id)
+
+    def get_by_provider_order_id(self, provider_order_id: str) -> Optional[m.Payment]:
+        return (
+            self.session.query(m.Payment)
+            .filter(m.Payment.provider_order_id == provider_order_id)
+            .first()
+        )
+
+    def list_by_order(self, order_id: str) -> List[m.Payment]:
+        return (
+            self.session.query(m.Payment)
+            .filter(m.Payment.order_id == order_id)
+            .order_by(m.Payment.created_at)
+            .all()
+        )
+
+    def mark_status(
+        self,
+        payment_id: str,
+        status: str,
+        *,
+        provider_payment_id: Optional[str] = None,
+    ) -> Optional[m.Payment]:
+        row = self.session.get(m.Payment, payment_id)
+        if row is None:
+            return None
+        row.status = status
+        if provider_payment_id:
+            row.provider_payment_id = provider_payment_id
+        self.session.commit()
+        return row
+
+
+# ---------------------------------------------------------------------------
+# B2B Enquiry (Corporate Trading)
+# ---------------------------------------------------------------------------
+class B2BEnquiryRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def add(self, enquiry: m.B2BEnquiry) -> m.B2BEnquiry:
+        self.session.add(enquiry)
+        self.session.commit()
+        return enquiry
+
+    def get(self, enquiry_id: str) -> Optional[m.B2BEnquiry]:
+        return self.session.get(m.B2BEnquiry, enquiry_id)
+
+    def list(self) -> List[m.B2BEnquiry]:
+        return (
+            self.session.query(m.B2BEnquiry)
+            .order_by(m.B2BEnquiry.created_at.desc())
+            .all()
+        )
+
+    def update_status(self, enquiry_id: str, status: str) -> Optional[m.B2BEnquiry]:
+        row = self.session.get(m.B2BEnquiry, enquiry_id)
+        if row is None:
+            return None
+        row.status = status
+        self.session.commit()
+        return row
+
+
+# ---------------------------------------------------------------------------
 # M65 Restaurant / Menu / Kitchen Order Queue (KOT)
 # ---------------------------------------------------------------------------
 class RestaurantRepository:
