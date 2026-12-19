@@ -127,6 +127,37 @@ class Customer(Base):
         }
 
 
+class CustomerAddress(Base):
+    """M04 — persisted customer delivery address."""
+
+    __tablename__ = "customer_addresses"
+
+    address_id = Column(String(64), primary_key=True)
+    customer_id = Column(String(64), nullable=False, index=True)
+    line1 = Column(String(255), nullable=False)
+    line2 = Column(String(255), nullable=False, default="")
+    city = Column(String(255), nullable=False, default="")
+    state = Column(String(255), nullable=False, default="")
+    pincode = Column(String(16), nullable=False, default="")
+    latitude = Column(Numeric(20, 8), nullable=True)
+    longitude = Column(Numeric(20, 8), nullable=True)
+    is_default = Column(Boolean, nullable=False, default=False)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "address_id": self.address_id,
+            "customer_id": self.customer_id,
+            "line1": self.line1,
+            "line2": self.line2,
+            "city": self.city,
+            "state": self.state,
+            "pincode": self.pincode,
+            "latitude": str(self.latitude) if self.latitude is not None else None,
+            "longitude": str(self.longitude) if self.longitude is not None else None,
+            "is_default": self.is_default,
+        }
+
+
 class Product(Base):
     """M05 — persisted product catalog entry."""
 
@@ -201,6 +232,7 @@ class CartItem(Base):
     item_id = Column(String(64), primary_key=True)
     cart_id = Column(String(64), ForeignKey("carts.cart_id"), nullable=False, index=True)
     product_id = Column(String(64), nullable=False)
+    name = Column(String(255), nullable=True)
     quantity = Column(Numeric(20, 4), nullable=False, default=0)
     rate = Column(Numeric(20, 4), nullable=False, default=0)
     unit = Column(String(32), nullable=False, default="piece")
@@ -212,6 +244,7 @@ class CartItem(Base):
         return {
             "item_id": self.item_id,
             "product_id": self.product_id,
+            "name": self.name,
             "quantity": _dec(self.quantity),
             "rate": _dec(self.rate),
             "amount": _money(self.amount),
@@ -231,6 +264,8 @@ class Order(Base):
     payment_status = Column(String(32), nullable=False, default="pending")
     payment_reference = Column(String(255), nullable=True)
     restaurant_id = Column(String(64), nullable=True, index=True)
+    delivery_address_id = Column(String(64), nullable=True)
+    delivery_address_text = Column(Text, nullable=True)
     created_at = Column(Float, nullable=False, default=0.0)
 
     items = relationship(
@@ -259,6 +294,8 @@ class Order(Base):
             "payment_status": self.payment_status,
             "payment_reference": self.payment_reference,
             "restaurant_id": self.restaurant_id,
+            "delivery_address_id": self.delivery_address_id,
+            "delivery_address_text": self.delivery_address_text,
             "total": str(self.total()),
             "item_count": self.item_count,
             "created_at": self.created_at,
@@ -760,6 +797,7 @@ ALL_MODELS: List[type] = [
     User,
     UserSession,
     Customer,
+    CustomerAddress,
     Product,
     Cart,
     CartItem,

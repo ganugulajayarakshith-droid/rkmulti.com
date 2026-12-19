@@ -106,6 +106,10 @@ let catalogDivision = 'all';
 let catalogCategory = 'all';
 let catalogQuery = '';
 let catalogSort = 'featured';
+let serverCartId = localStorage.getItem('rkmulti_cart_id') || null;
+let addresses = [];
+let selectedAddressId = null;
+let authMode = 'login';
 
 // Auth/session state (persisted in localStorage for the demo PWA).
 let session = loadSession();
@@ -201,12 +205,7 @@ function setView(view, arg) {
     return;
   }
   if (view === 'account') { openAuthPanel(); return; }
-  if (view === 'cart') {
-    if (cart.length === 0 && productCart.length > 0) { openProductCart(); return; }
-    if (cart.length === 0) { toast('Your cart is empty'); setView('divisions'); return; }
-    openCart();
-    return;
-  }
+  if (view === 'cart') { openProductCart(); return; }
 
   currentView = view;
   document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
@@ -291,29 +290,66 @@ function openAuthPanel() {
     return;
   }
 
-  inner.appendChild(el('h2', null, 'Login'));
+  renderAuthForm(inner, panel);
+  panel.appendChild(inner);
+  panel.classList.remove('hidden');
+  panel.onclick = (e) => { if (e.target === panel) panel.classList.add('hidden'); };
+}
+
+function renderAuthForm(inner, panel) {
+  const isRegister = authMode === 'register';
+  inner.appendChild(el('h2', null, isRegister ? 'Create account' : 'Login'));
+
   const form = el('div', 'auth-form');
+  const nameInput = el('input', 'input');
+  nameInput.placeholder = 'Full name';
+  const usernameInput = el('input', 'input');
+  usernameInput.placeholder = 'Username';
   const idInput = el('input', 'input');
   idInput.placeholder = 'Phone or email';
   const pwInput = el('input', 'input');
   pwInput.type = 'password';
   pwInput.placeholder = 'Password';
+
+  if (isRegister) {
+    form.appendChild(nameInput);
+    form.appendChild(usernameInput);
+  }
   form.appendChild(idInput);
   form.appendChild(pwInput);
 
-  const submit = el('button', 'btn primary wide', 'Login');
+  const submit = el('button', 'btn primary wide', isRegister ? 'Create account' : 'Login');
   submit.addEventListener('click', async () => {
     const val = idInput.value.trim();
+    const pw = pwInput.value;
     if (!val) { toast('Enter phone or email'); return; }
+    if (!pw) { toast('Enter a password'); return; }
     try {
-      const body = { password: pwInput.value };
-      if (val.includes('@')) body.email = val; else body.phone = val;
-      await doLogin(body);
+      if (isRegister) {
+        const username = usernameInput.value.trim();
+        if (!username) { toast('Enter a username'); return; }
+        const body = { username: username, password: pw, name: nameInput.value.trim() || username };
+        if (val.includes('@')) body.email = val; else body.phone = val;
+        await doRegister(body);
+      } else {
+        const body = { password: pw };
+        if (val.includes('@')) body.email = val; else body.phone = val;
+        await doLogin(body);
+      }
       panel.classList.add('hidden');
     } catch (e) { toast(e.message); }
   });
   form.appendChild(submit);
   inner.appendChild(form);
+
+  const switchRow = el('div', 'row');
+  const switchBtn = el('button', 'back', isRegister ? 'Already have an account? Login' : 'New here? Create account');
+  switchBtn.addEventListener('click', () => {
+    authMode = isRegister ? 'login' : 'register';
+    openAuthPanel();
+  });
+  switchRow.appendChild(switchBtn);
+  inner.appendChild(switchRow);
 
   inner.appendChild(el('p', 'muted', 'Demo quick login'));
   const quickRow = el('div', 'row');
@@ -328,10 +364,24 @@ function openAuthPanel() {
   const close = el('button', 'btn ghost wide', 'Close');
   close.addEventListener('click', () => panel.classList.add('hidden'));
   inner.appendChild(close);
+}
 
-  panel.appendChild(inner);
-  panel.classList.remove('hidden');
-  panel.onclick = (e) => { if (e.target === panel) panel.classList.add('hidden'); };
+async function doRegister(body) {
+  await api('/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  await doLogin({ username: body.username, password: body.password });
+}
+
+async function refreshSession() {
+  if (!session || !session.token) { renderAuthChip(); return; }
+  try {
+    const user = await api('/auth/me', { headers: { 'Authorization': 'Bearer ' + session.token } });
+    session.user = user;
+    saveSession();
+  } catch (e) {
+    session = { token: null, user: null };
+    saveSession();
+  }
+  renderAuthChip();
 }
 
 async function doLogin(body) {
@@ -725,7 +775,7 @@ function openProductDetail(p) {
   add.addEventListener('click', () => { addProductToCart(p, qty); panel.classList.add('hidden'); });
   const buy = el('button', 'btn primary', 'Buy Now');
   buy.disabled = !purchasable;
-  buy.addEventListener('click', () => { addProductToCart(p, qty); panel.classList.add('hidden'); openProductCart(); });
+  buy.addEventListener('click', async () => { await addProductToCart(p, qty); panel.classList.add('hidden'); openProductCart(); });
   actions.appendChild(add);
   actions.appendChild(buy);
   inner.appendChild(actions);
@@ -739,24 +789,136 @@ function openProductDetail(p) {
   panel.onclick = (e) => { if (e.target === panel) panel.classList.add('hidden'); };
 }
 
-function addProductToCart(product, qty) {
-  qty = Math.max(1, qty || 1);
-  const existing = productCart.find((c) => c.product_id === product.product_id);
-  if (existing) existing.quantity += qty;
-  else productCart.push({ product_id: product.product_id, name: product.name, price: product.price, unit: product.unit, quantity: qty });
-  renderCartBadges();
-  refreshProductCartUI();
-  toast('Added ' + product.name);
+async function ensureCart() {
+  if (serverCartId) {
+    try {
+      const data = await api('/cart/' + encodeURIComponent(serverCartId));
+      applyServerCart(data);
+      return serverCartId;
+    } catch (e) {
+      serverCartId = null;
+      try { localStorage.removeItem('rkmulti_cart_id'); } catch (err) {}
+    }
+  }
+  const data = await api('/cart', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ customer_id: currentCustomerId() })
+  });
+  serverCartId = data.cart_id;
+  try { localStorage.setItem('rkmulti_cart_id', serverCartId); } catch (err) {}
+  applyServerCart(data);
+  return serverCartId;
 }
 
-function openProductCart() {
+async function loadPersistedCart() {
+  if (!serverCartId) { renderCartBadges(); return; }
+  try {
+    const data = await api('/cart/' + encodeURIComponent(serverCartId));
+    applyServerCart(data);
+  } catch (e) {
+    serverCartId = null;
+    try { localStorage.removeItem('rkmulti_cart_id'); } catch (err) {}
+    renderCartBadges();
+  }
+}
+
+function applyServerCart(data) {
+  productCart = (data.items || []).map((it) => ({
+    item_id: it.item_id,
+    product_id: it.product_id,
+    name: it.name || it.product_id,
+    price: Number(it.rate),
+    unit: it.unit || 'piece',
+    quantity: Number(it.quantity)
+  }));
+  renderCartBadges();
+  refreshProductCartUI();
+}
+
+async function addProductToCart(product, qty) {
+  qty = Math.max(1, qty || 1);
+  try {
+    const cartId = await ensureCart();
+    const data = await api('/cart/' + encodeURIComponent(cartId) + '/items', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        product_id: product.product_id,
+        name: product.name,
+        quantity: String(qty),
+        rate: String(product.price),
+        unit: product.unit || 'piece'
+      })
+    });
+    applyServerCart(data);
+    toast('Added ' + product.name);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+async function updateCartItemQuantity(item, quantity) {
+  if (quantity <= 0) { await removeCartItem(item); return; }
+  try {
+    const data = await api('/cart/' + encodeURIComponent(serverCartId) + '/items/' + encodeURIComponent(item.item_id), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ quantity: String(quantity) })
+    });
+    applyServerCart(data);
+    openProductCart();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+async function removeCartItem(item) {
+  try {
+    const data = await api('/cart/' + encodeURIComponent(serverCartId) + '/items/' + encodeURIComponent(item.item_id), { method: 'DELETE' });
+    applyServerCart(data);
+    openProductCart();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+async function loadAddresses() {
+  try {
+    const data = await api('/addresses?customer_id=' + encodeURIComponent(currentCustomerId()));
+    addresses = data.items || [];
+    if (!addresses.length) {
+      selectedAddressId = null;
+    } else if (!addresses.some((a) => a.address_id === selectedAddressId)) {
+      const def = addresses.find((a) => a.is_default) || addresses[0];
+      selectedAddressId = def.address_id;
+    }
+  } catch (e) {
+    addresses = [];
+  }
+}
+
+async function openProductCart() {
+  try {
+    await ensureCart();
+  } catch (e) {
+    toast(e.message);
+  }
+  await loadAddresses();
+  renderProductCartSheet();
+}
+
+function renderProductCartSheet() {
   const panel = $('product-cart-panel');
   panel.innerHTML = '';
   const inner = el('div', 'sheet-inner');
-  inner.appendChild(el('h2', null, 'Your product cart'));
+  inner.appendChild(el('h2', null, 'Your cart'));
 
   if (productCart.length === 0) {
     inner.appendChild(el('p', 'muted', 'Your cart is empty.'));
+    const browse = el('button', 'btn wide', 'Browse products');
+    browse.addEventListener('click', () => { panel.classList.add('hidden'); setView('divisions'); });
+    inner.appendChild(browse);
     const close = el('button', 'btn ghost wide', 'Close');
     close.addEventListener('click', () => panel.classList.add('hidden'));
     inner.appendChild(close);
@@ -767,19 +929,22 @@ function openProductCart() {
   }
 
   productCart.forEach((c) => {
-    const row = el('div', 'row');
-    const info = el('div');
+    const row = el('div', 'cart-line');
+    const info = el('div', 'cart-line-info');
     info.appendChild(el('div', null, c.name));
     info.appendChild(el('div', 'muted', inr(c.price) + (c.unit && c.unit !== 'piece' ? ' / ' + c.unit : '') + ' each'));
     row.appendChild(info);
-    const qtyWrap = el('div', 'row');
+    const qtyWrap = el('div', 'qty-wrap');
     const minus = el('button', 'btn ghost small', '−');
     const plus = el('button', 'btn small', '+');
-    const label = el('span', null, String(c.quantity));
-    minus.addEventListener('click', () => { c.quantity -= 1; if (c.quantity <= 0) productCart = productCart.filter((x) => x !== c); renderCartBadges(); openProductCart(); });
-    plus.addEventListener('click', () => { c.quantity += 1; renderCartBadges(); openProductCart(); });
+    const label = el('span', 'qty-label', String(c.quantity));
+    minus.addEventListener('click', () => updateCartItemQuantity(c, c.quantity - 1));
+    plus.addEventListener('click', () => updateCartItemQuantity(c, c.quantity + 1));
+    const remove = el('button', 'btn ghost small', 'Remove');
+    remove.addEventListener('click', () => removeCartItem(c));
     qtyWrap.appendChild(minus); qtyWrap.appendChild(label); qtyWrap.appendChild(plus);
     row.appendChild(qtyWrap);
+    row.appendChild(remove);
     inner.appendChild(row);
   });
 
@@ -787,6 +952,8 @@ function openProductCart() {
   total.appendChild(el('span', null, 'Total'));
   total.appendChild(el('span', 'price', inr(productCartTotal())));
   inner.appendChild(total);
+
+  inner.appendChild(renderAddressSection());
 
   inner.appendChild(el('h3', 'pay-title', 'Payment method'));
   const payWrap = el('div', 'pay-options');
@@ -811,18 +978,100 @@ function openProductCart() {
   panel.onclick = (e) => { if (e.target === panel) panel.classList.add('hidden'); };
 }
 
+function renderAddressSection() {
+  const section = el('div', 'address-section');
+  section.appendChild(el('h3', 'pay-title', 'Delivery address'));
+
+  if (addresses.length) {
+    const list = el('div', 'address-list');
+    addresses.forEach((a) => {
+      const opt = el('label', 'address-option' + (selectedAddressId === a.address_id ? ' active' : ''));
+      const radio = el('input', 'address-radio');
+      radio.type = 'radio';
+      radio.name = 'delivery-address';
+      radio.value = a.address_id;
+      radio.checked = selectedAddressId === a.address_id;
+      radio.addEventListener('change', () => { selectedAddressId = a.address_id; renderProductCartSheet(); });
+      const label = el('span', 'address-text');
+      label.textContent = [a.line1, a.city, a.state, a.pincode].filter(Boolean).join(', ');
+      if (a.is_default) label.appendChild(el('span', 'badge open', 'Default'));
+      opt.appendChild(radio);
+      opt.appendChild(label);
+      list.appendChild(opt);
+    });
+    section.appendChild(list);
+  } else {
+    section.appendChild(el('p', 'muted', 'No saved address yet — add one below.'));
+  }
+
+  const toggle = el('button', 'btn outline wide', '＋ Add new address');
+  toggle.addEventListener('click', () => renderAddressForm(section));
+  section.appendChild(toggle);
+  return section;
+}
+
+function renderAddressForm(section) {
+  section.querySelectorAll('.address-form').forEach((n) => n.remove());
+  const form = el('div', 'address-form');
+  const line1 = el('input', 'input'); line1.placeholder = 'Address line 1 *';
+  const line2 = el('input', 'input'); line2.placeholder = 'Address line 2 (optional)';
+  const city = el('input', 'input'); city.placeholder = 'City';
+  const state = el('input', 'input'); state.placeholder = 'State';
+  const pincode = el('input', 'input'); pincode.placeholder = 'Pincode (6 digits)';
+  const makeDefault = el('label', 'muted');
+  const chk = el('input'); chk.type = 'checkbox';
+  makeDefault.appendChild(chk);
+  makeDefault.appendChild(document.createTextNode(' Set as default'));
+  const save = el('button', 'btn primary wide', 'Save address');
+  form.appendChild(line1); form.appendChild(line2); form.appendChild(city);
+  form.appendChild(state); form.appendChild(pincode); form.appendChild(makeDefault); form.appendChild(save);
+  save.addEventListener('click', async () => {
+    const l1 = line1.value.trim();
+    if (!l1) { toast('Enter address line 1'); return; }
+    try {
+      const addr = await api('/addresses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customer_id: currentCustomerId(),
+          line1: l1,
+          line2: line2.value.trim(),
+          city: city.value.trim(),
+          state: state.value.trim(),
+          pincode: pincode.value.trim(),
+          is_default: chk.checked || addresses.length === 0
+        })
+      });
+      addresses.push(addr);
+      selectedAddressId = addr.address_id;
+      toast('Address saved');
+      renderProductCartSheet();
+    } catch (e) { toast(e.message); }
+  });
+  section.appendChild(form);
+}
+
 async function placeProductOrder() {
+  if (productCart.length === 0) { toast('Your cart is empty'); return; }
+  if (!selectedAddressId) { toast('Please select or add a delivery address'); return; }
   const items = productCart.map((c) => ({ product_id: c.product_id, name: c.name, quantity: String(c.quantity), rate: String(c.price), unit: c.unit || 'piece' }));
   try {
-    await api('/orders', {
+    const order = await api('/orders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customer_id: currentCustomerId(), items: items, payment_method: paymentMethod })
+      body: JSON.stringify({ customer_id: currentCustomerId(), items: items, payment_method: paymentMethod, address_id: selectedAddressId })
     });
+    if (serverCartId) {
+      try { await api('/cart/' + encodeURIComponent(serverCartId), { method: 'DELETE' }); } catch (e) {}
+    }
+    serverCartId = null;
+    try { localStorage.removeItem('rkmulti_cart_id'); } catch (e) {}
     productCart = [];
+    selectedAddressId = null;
     renderCartBadges();
+    refreshProductCartUI();
     $('product-cart-panel').classList.add('hidden');
-    toast('Order placed!');
+    toast('Order #' + String(order.order_id).slice(0, 8) + ' placed!');
     setView('orders');
   } catch (e) { toast(e.message); }
 }
@@ -1190,6 +1439,10 @@ function renderOrderCard(o) {
 
   card.appendChild(el('div', 'badge stage', STAGE_LABELS[o.status] || o.status.toUpperCase()));
 
+  if (o.delivery_address_text) {
+    card.appendChild(el('div', 'muted', '📍 ' + o.delivery_address_text));
+  }
+
   (o.items || []).forEach((it) => {
     const row = el('div', 'row');
     const info = el('div');
@@ -1335,6 +1588,8 @@ async function loadKitchenMenu(restaurantId) {
 /* init */
 renderAuthChip();
 renderCartBadges();
+refreshSession();
+loadPersistedCart();
 setView('home');
 
 

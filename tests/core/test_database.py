@@ -20,6 +20,7 @@ EXPECTED_TABLES = {
     "carts",
     "compliance_controls",
     "compliance_results",
+    "customer_addresses",
     "customers",
     "delivery_zones",
     "franchise_ledger_entries",

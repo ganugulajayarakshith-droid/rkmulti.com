@@ -71,6 +71,7 @@ from modules.m02_business.business_line import BusinessLine  # noqa: E402
 from modules.m03_identity.user import User  # noqa: E402
 from modules.m03_identity.user_session import UserSession  # noqa: E402
 from modules.m04_customer.customer import Customer  # noqa: E402
+from modules.m04_customer.customer_address import CustomerAddress  # noqa: E402
 from modules.m05_catalog.product import Product  # noqa: E402
 from modules.m10_weighing.weighing import Weighing, new_weighing  # noqa: E402
 from modules.m10_weighing.weight_record import WeightRecord, WeightRecordLog  # noqa: E402
@@ -398,6 +399,33 @@ class CartItemRequest(BaseModel):
     name: Optional[str] = None
 
 
+class CartItemUpdateRequest(BaseModel):
+    quantity: Decimal
+
+
+class AddressCreateRequest(BaseModel):
+    customer_id: str
+    line1: str
+    line2: str = ""
+    city: str = ""
+    state: str = ""
+    pincode: str = ""
+    latitude: Optional[Decimal] = None
+    longitude: Optional[Decimal] = None
+    is_default: bool = False
+
+
+class AddressUpdateRequest(BaseModel):
+    line1: Optional[str] = None
+    line2: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    pincode: Optional[str] = None
+    latitude: Optional[Decimal] = None
+    longitude: Optional[Decimal] = None
+    is_default: Optional[bool] = None
+
+
 class OrderPlaceRequest(BaseModel):
     customer_id: str
     cart_id: Optional[str] = None
@@ -405,6 +433,8 @@ class OrderPlaceRequest(BaseModel):
     business_line: Optional[str] = None
     payment_method: str = "cod"
     restaurant_id: Optional[str] = None
+    address_id: Optional[str] = None
+    delivery_address: Optional[str] = None
 
 
 class OrderStatusRequest(BaseModel):
@@ -899,6 +929,12 @@ def create_cart(req: CartCreateRequest, db: Session = Depends(get_db)) -> Dict[s
     return _cart_dict(cart)
 
 
+@router.get("/cart/by-customer/{customer_id}")
+def get_customer_cart(customer_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    cart = repos.CartRepository(db).get_or_create(customer_id)
+    return _cart_dict(cart)
+
+
 @router.get("/cart/{cart_id}")
 def get_cart(cart_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
     cart = repos.CartRepository(db).get(cart_id)
@@ -914,11 +950,120 @@ def add_cart_item(cart_id: str, req: CartItemRequest, db: Session = Depends(get_
     if cart is None:
         raise HTTPException(status_code=404, detail=f"CART-0001: unknown cart {cart_id!r}")
     try:
-        cart.add_item(CartItem(req.product_id, req.quantity, req.rate, unit=req.unit))
+        updated = repo.add_item(
+            cart_id,
+            product_id=req.product_id,
+            quantity=req.quantity,
+            rate=req.rate,
+            unit=req.unit,
+            name=req.name,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    repo.save(cart)
-    return _cart_dict(cart)
+    return _cart_dict(updated)
+
+
+@router.patch("/cart/{cart_id}/items/{item_id}")
+def update_cart_item(cart_id: str, item_id: str, req: CartItemUpdateRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    repo = repos.CartRepository(db)
+    cart = repo.get(cart_id)
+    if cart is None:
+        raise HTTPException(status_code=404, detail=f"CART-0001: unknown cart {cart_id!r}")
+    try:
+        updated = repo.set_item_quantity(cart_id, item_id, req.quantity)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"CART-0002: unknown cart item {item_id!r}")
+    return _cart_dict(updated)
+
+
+@router.delete("/cart/{cart_id}/items/{item_id}")
+def remove_cart_item(cart_id: str, item_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    repo = repos.CartRepository(db)
+    cart = repo.get(cart_id)
+    if cart is None:
+        raise HTTPException(status_code=404, detail=f"CART-0001: unknown cart {cart_id!r}")
+    updated = repo.remove_item(cart_id, item_id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"CART-0002: unknown cart item {item_id!r}")
+    return _cart_dict(updated)
+
+
+@router.delete("/cart/{cart_id}")
+def delete_cart(cart_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    repo = repos.CartRepository(db)
+    if not repo.delete(cart_id):
+        raise HTTPException(status_code=404, detail=f"CART-0001: unknown cart {cart_id!r}")
+    return {"deleted": True, "cart_id": cart_id}
+
+
+# ---------------------------------------------------------------------------
+# Customer Addresses (M04)
+# ---------------------------------------------------------------------------
+@router.post("/addresses", status_code=201)
+def create_address(req: AddressCreateRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    try:
+        address = CustomerAddress(
+            uuid.uuid4().hex,
+            req.customer_id,
+            req.line1,
+            line2=req.line2,
+            city=req.city,
+            state=req.state,
+            pincode=req.pincode,
+            latitude=req.latitude,
+            longitude=req.longitude,
+            is_default=req.is_default,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return repos.CustomerAddressRepository(db).add(address).to_dict()
+
+
+@router.get("/addresses")
+def list_addresses(customer_id: Optional[str] = Query(None), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    if not customer_id:
+        raise HTTPException(status_code=400, detail="ADDR-0006: customer_id is required")
+    items = repos.CustomerAddressRepository(db).list_by_customer(customer_id)
+    return {"items": [a.to_dict() for a in items], "count": len(items)}
+
+
+@router.get("/addresses/{address_id}")
+def get_address(address_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    address = repos.CustomerAddressRepository(db).get(address_id)
+    if address is None:
+        raise HTTPException(status_code=404, detail=f"ADDR-0005: unknown address {address_id!r}")
+    return address.to_dict()
+
+
+@router.patch("/addresses/{address_id}")
+def update_address(address_id: str, req: AddressUpdateRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    repo = repos.CustomerAddressRepository(db)
+    changes = req.model_dump(exclude_unset=True)
+    try:
+        updated = repo.update(address_id, **changes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"ADDR-0005: unknown address {address_id!r}")
+    return updated.to_dict()
+
+
+@router.post("/addresses/{address_id}/default")
+def set_default_address(address_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    updated = repos.CustomerAddressRepository(db).set_default(address_id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"ADDR-0005: unknown address {address_id!r}")
+    return updated.to_dict()
+
+
+@router.delete("/addresses/{address_id}")
+def delete_address(address_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    repo = repos.CustomerAddressRepository(db)
+    if not repo.remove(address_id):
+        raise HTTPException(status_code=404, detail=f"ADDR-0005: unknown address {address_id!r}")
+    return {"deleted": True, "address_id": address_id}
 
 
 # ---------------------------------------------------------------------------
@@ -930,7 +1075,7 @@ def place_order(req: OrderPlaceRequest, db: Session = Depends(get_db)) -> Dict[s
         cart = repos.CartRepository(db).get(req.cart_id)
         if cart is None:
             raise HTTPException(status_code=404, detail=f"CART-0001: unknown cart {req.cart_id!r}")
-        items = [OrderItem(i.product_id, i.quantity, i.rate, unit=i.unit) for i in cart.items]
+        items = [OrderItem(i.product_id, i.quantity, i.rate, unit=i.unit, name=i.name) for i in cart.items]
     else:
         items = [OrderItem(i.product_id, i.quantity, i.rate, unit=i.unit, name=i.name) for i in (req.items or [])]
 
@@ -947,6 +1092,17 @@ def place_order(req: OrderPlaceRequest, db: Session = Depends(get_db)) -> Dict[s
     if payment_method == PaymentMethod.UPI.value:
         payment_reference = f"UPI-{uuid.uuid4().hex[:10].upper()}"
 
+    delivery_address_id = req.address_id
+    delivery_address_text = req.delivery_address
+    if req.address_id:
+        address = repos.CustomerAddressRepository(db).get(req.address_id)
+        if address is None:
+            raise HTTPException(status_code=404, detail=f"ADDR-0005: unknown address {req.address_id!r}")
+        delivery_address_id = address.address_id
+        delivery_address_text = address.full_address
+    elif req.delivery_address:
+        delivery_address_text = req.delivery_address.strip()
+
     try:
         order = Order(
             None,
@@ -957,6 +1113,8 @@ def place_order(req: OrderPlaceRequest, db: Session = Depends(get_db)) -> Dict[s
             payment_status=payment_status,
             payment_reference=payment_reference,
             restaurant_id=req.restaurant_id,
+            delivery_address_id=delivery_address_id,
+            delivery_address_text=delivery_address_text,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

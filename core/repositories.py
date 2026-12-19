@@ -18,6 +18,7 @@ Code → tests/core/test_database.py · 🔒 locked (M01).
 from __future__ import annotations
 
 import time
+import uuid
 from decimal import Decimal
 from typing import Dict, List, Optional
 
@@ -27,6 +28,7 @@ from core import models as m
 from modules.m03_identity.user import User
 from modules.m03_identity.user_session import UserSession
 from modules.m04_customer.customer import Customer
+from modules.m04_customer.customer_address import CustomerAddress
 from modules.m05_catalog.product import Product
 from modules.m10_weighing.weighing import Weighing
 from modules.m10_weighing.weight_record import WeightRecord
@@ -83,6 +85,21 @@ def _customer_to_domain(row: m.Customer) -> Customer:
     )
 
 
+def _address_to_domain(row: m.CustomerAddress) -> CustomerAddress:
+    return CustomerAddress(
+        row.address_id,
+        row.customer_id,
+        row.line1,
+        line2=row.line2 or "",
+        city=row.city or "",
+        state=row.state or "",
+        pincode=row.pincode or "",
+        latitude=row.latitude,
+        longitude=row.longitude,
+        is_default=bool(row.is_default),
+    )
+
+
 def _product_to_domain(row: m.Product) -> Product:
     return Product(
         row.product_id,
@@ -108,6 +125,7 @@ def _cart_to_domain(row: m.Cart) -> Cart:
             it.rate,
             item_id=it.item_id,
             unit=it.unit,
+            name=it.name,
         )
         for it in row.items
     ]
@@ -140,6 +158,8 @@ def _order_to_domain(row: m.Order) -> Order:
         payment_status=row.payment_status or "pending",
         payment_reference=row.payment_reference,
         restaurant_id=row.restaurant_id,
+        delivery_address_id=row.delivery_address_id,
+        delivery_address_text=row.delivery_address_text,
         created_at=row.created_at,
     )
 
@@ -350,6 +370,88 @@ class CustomerRepository:
 
 
 # ---------------------------------------------------------------------------
+# M04 Customer — Address
+# ---------------------------------------------------------------------------
+class CustomerAddressRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def add(self, address: CustomerAddress) -> CustomerAddress:
+        if address.is_default:
+            self._clear_default(address.customer_id)
+        self.session.add(
+            m.CustomerAddress(
+                address_id=address.address_id,
+                customer_id=address.customer_id,
+                line1=address.line1,
+                line2=address.line2,
+                city=address.city,
+                state=address.state,
+                pincode=address.pincode,
+                latitude=address.latitude,
+                longitude=address.longitude,
+                is_default=address.is_default,
+            )
+        )
+        self.session.commit()
+        return address
+
+    def get(self, address_id: str) -> Optional[CustomerAddress]:
+        row = self.session.get(m.CustomerAddress, address_id)
+        return _address_to_domain(row) if row else None
+
+    def list_by_customer(self, customer_id: str) -> List[CustomerAddress]:
+        rows = (
+            self.session.query(m.CustomerAddress)
+            .filter(m.CustomerAddress.customer_id == customer_id)
+            .order_by(m.CustomerAddress.is_default.desc(), m.CustomerAddress.address_id)
+            .all()
+        )
+        return [_address_to_domain(r) for r in rows]
+
+    def update(self, address_id: str, **changes: object) -> Optional[CustomerAddress]:
+        row = self.session.get(m.CustomerAddress, address_id)
+        if row is None:
+            return None
+        if changes.get("is_default") is True:
+            self._clear_default(row.customer_id, exclude=address_id)
+        for field, value in changes.items():
+            if hasattr(row, field):
+                setattr(row, field, value)
+        self.session.commit()
+        self.session.refresh(row)
+        return _address_to_domain(row)
+
+    def set_default(self, address_id: str) -> Optional[CustomerAddress]:
+        row = self.session.get(m.CustomerAddress, address_id)
+        if row is None:
+            return None
+        self._clear_default(row.customer_id, exclude=address_id)
+        row.is_default = True
+        self.session.commit()
+        self.session.refresh(row)
+        return _address_to_domain(row)
+
+    def remove(self, address_id: str) -> bool:
+        row = self.session.get(m.CustomerAddress, address_id)
+        if row is None:
+            return False
+        self.session.delete(row)
+        self.session.commit()
+        return True
+
+    def _clear_default(self, customer_id: str, *, exclude: Optional[str] = None) -> None:
+        rows = (
+            self.session.query(m.CustomerAddress)
+            .filter(m.CustomerAddress.customer_id == customer_id)
+            .all()
+        )
+        for row in rows:
+            if row.address_id != exclude:
+                row.is_default = False
+
+
+# ---------------------------------------------------------------------------
 # M05 Catalog — Product
 # ---------------------------------------------------------------------------
 class ProductRepository:
@@ -425,23 +527,25 @@ class ProductRepository:
 # ---------------------------------------------------------------------------
 # M11 Cart
 # ---------------------------------------------------------------------------
+def _cart_item_to_orm(it: CartItem) -> m.CartItem:
+    return m.CartItem(
+        item_id=it.item_id,
+        product_id=it.product_id,
+        name=it.name,
+        quantity=it.quantity,
+        rate=it.rate,
+        unit=it.unit,
+        amount=it.amount,
+    )
+
+
 class CartRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
     def add(self, cart: Cart) -> Cart:
         row = m.Cart(cart_id=cart.cart_id, customer_id=cart.customer_id)
-        row.items = [
-            m.CartItem(
-                item_id=it.item_id,
-                product_id=it.product_id,
-                quantity=it.quantity,
-                rate=it.rate,
-                unit=it.unit,
-                amount=it.amount,
-            )
-            for it in cart.items
-        ]
+        row.items = [_cart_item_to_orm(it) for it in cart.items]
         self.session.add(row)
         self.session.commit()
         return cart
@@ -450,6 +554,89 @@ class CartRepository:
         row = self.session.get(m.Cart, cart_id)
         return _cart_to_domain(row) if row else None
 
+    def get_by_customer(self, customer_id: str) -> Optional[Cart]:
+        row = (
+            self.session.query(m.Cart)
+            .filter(m.Cart.customer_id == customer_id)
+            .order_by(m.Cart.cart_id)
+            .first()
+        )
+        return _cart_to_domain(row) if row else None
+
+    def get_or_create(self, customer_id: str) -> Cart:
+        existing = self.get_by_customer(customer_id)
+        if existing is not None:
+            return existing
+        return self.add(Cart(customer_id=customer_id))
+
+    def add_item(
+        self,
+        cart_id: str,
+        *,
+        product_id: str,
+        quantity: object,
+        rate: object,
+        unit: str = "piece",
+        name: Optional[str] = None,
+    ) -> Optional[Cart]:
+        row = self.session.get(m.Cart, cart_id)
+        if row is None:
+            return None
+        qty = Decimal(str(quantity))
+        price = Decimal(str(rate))
+        if qty <= 0 or price < 0:
+            raise ValueError("CI-0002: quantity and rate must be >= 0")
+        existing = next((it for it in row.items if it.product_id == product_id), None)
+        if existing is not None:
+            existing.quantity = existing.quantity + qty
+            existing.amount = (existing.quantity * existing.rate).quantize(Decimal("0.01"))
+        else:
+            row.items.append(
+                m.CartItem(
+                    item_id=uuid.uuid4().hex,
+                    product_id=product_id,
+                    name=name,
+                    quantity=qty,
+                    rate=price,
+                    unit=unit,
+                    amount=(qty * price).quantize(Decimal("0.01")),
+                )
+            )
+        self.session.commit()
+        return self.get(cart_id)
+
+    def set_item_quantity(self, cart_id: str, item_id: str, quantity: object) -> Optional[Cart]:
+        qty = Decimal(str(quantity))
+        if qty < 0:
+            raise ValueError("CI-0002: quantity must be >= 0")
+        item = self.session.get(m.CartItem, item_id)
+        if item is None or item.cart_id != cart_id:
+            return None
+        if qty == 0:
+            self.session.delete(item)
+            self.session.commit()
+            return self.get(cart_id)
+        item.quantity = qty
+        item.amount = (qty * item.rate).quantize(Decimal("0.01"))
+        self.session.commit()
+        return self.get(cart_id)
+
+    def remove_item(self, cart_id: str, item_id: str) -> Optional[Cart]:
+        item = self.session.get(m.CartItem, item_id)
+        if item is None or item.cart_id != cart_id:
+            return None
+        self.session.delete(item)
+        self.session.commit()
+        return self.get(cart_id)
+
+    def delete(self, cart_id: str) -> bool:
+        row = self.session.get(m.Cart, cart_id)
+        if row is None:
+            return False
+        self.session.delete(row)
+        self.session.commit()
+        return True
+
     def save(self, cart: Cart) -> Cart:
         row = self.session.get(m.Cart, cart.cart_id)
         if row is None:
@@ -457,17 +644,22 @@ class CartRepository:
             self.session.add(row)
         else:
             row.customer_id = cart.customer_id
-        row.items = [
-            m.CartItem(
-                item_id=it.item_id,
-                product_id=it.product_id,
-                quantity=it.quantity,
-                rate=it.rate,
-                unit=it.unit,
-                amount=it.amount,
-            )
-            for it in cart.items
-        ]
+        existing = {it.item_id: it for it in row.items}
+        wanted = {it.item_id for it in cart.items}
+        for item_id in list(existing):
+            if item_id not in wanted:
+                self.session.delete(existing[item_id])
+        for it in cart.items:
+            orm_item = existing.get(it.item_id)
+            if orm_item is None:
+                row.items.append(_cart_item_to_orm(it))
+            else:
+                orm_item.product_id = it.product_id
+                orm_item.name = it.name
+                orm_item.quantity = it.quantity
+                orm_item.rate = it.rate
+                orm_item.unit = it.unit
+                orm_item.amount = it.amount
         self.session.commit()
         return cart
 
@@ -489,6 +681,8 @@ class OrderRepository:
             payment_status=order.payment_status,
             payment_reference=order.payment_reference,
             restaurant_id=order.restaurant_id,
+            delivery_address_id=order.delivery_address_id,
+            delivery_address_text=order.delivery_address_text,
             created_at=order.created_at,
         )
         row.items = [

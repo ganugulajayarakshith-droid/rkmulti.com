@@ -35,6 +35,8 @@ class Order:
         payment_status: str = "pending",
         payment_reference: Optional[str] = None,
         restaurant_id: Optional[str] = None,
+        delivery_address_id: Optional[str] = None,
+        delivery_address_text: Optional[str] = None,
         created_at: Optional[float] = None,
     ) -> None:
         if not customer_id.strip():
@@ -47,6 +49,8 @@ class Order:
         self.payment_status = payment_status.strip().lower()
         self.payment_reference = payment_reference
         self.restaurant_id = restaurant_id.strip() if restaurant_id else None
+        self.delivery_address_id = delivery_address_id
+        self.delivery_address_text = delivery_address_text
         self.items: List[OrderItem] = []
         for item in items or []:
             self.add_item(item)
@@ -75,6 +79,8 @@ class Order:
             "payment_status": self.payment_status,
             "payment_reference": self.payment_reference,
             "restaurant_id": self.restaurant_id,
+            "delivery_address_id": self.delivery_address_id,
+            "delivery_address_text": self.delivery_address_text,
             "total": str(self.total()),
             "item_count": self.item_count,
             "created_at": self.created_at,
